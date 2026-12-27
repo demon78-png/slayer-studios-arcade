@@ -1,0 +1,39 @@
+{
+  "name": "okay-arcade",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Slayer Arcade — official online gaming platform of Slayer Studios",
+  "main": "server.js",
+  "scripts": {
+    "dev": "vite --host 0.0.0.0 --port 3000",
+    "start": "node server.js",
+    "build": "vite build",
+    "preview": "vite preview --host 0.0.0.0 --port 3000",
+    "typecheck": "tsc --noEmit",
+    "lint": "tsc --noEmit && node --check server.js",
+    "test": "vitest run src/"
+  },
+  "dependencies": {
+    "@firebase/eslint-plugin-security-rules": "^0.0.2",
+    "@tailwindcss/vite": "^4.3.5",
+    "@types/react": "^19.3.4",
+    "@types/react-dom": "^19.3.0",
+    "@vitejs/plugin-react": "^6.4.0",
+    "eslint": "^10.17.0",
+    "express": "^5.1.0",
+    "firebase": "^13.5.1",
+    "lucide-react": "^1.96.0",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1",
+    "react-router-dom": "^7.18.8",
+    "tailwindcss": "^4.3.5",
+    "typescript": "^7.1.2",
+    "vite": "^8.4.6",
+    "vitest": "^5.1.2",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "vite-plugin-pwa": "^2.0.0"
+  }
+}

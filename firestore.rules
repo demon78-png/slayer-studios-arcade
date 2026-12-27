@@ -1,0 +1,938 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Pillar 0: Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // -------------------------------------------------------------------------
+    // Phase 3: Hardened Global Helper Primitives
+    // -------------------------------------------------------------------------
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn()
+        && request.auth.token.email_verified == true;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isVerifiedOwner(userId) {
+      return isVerifiedUser() && request.auth.uid == userId;
+    }
+
+    // Bootstrapped owner requires verified email to resist email-spoofing attacks.
+    function isBootstrappedOwner() {
+      return isVerifiedUser()
+        && request.auth.token.email == 'danny2010qwert@gmail.com';
+    }
+
+    function hasStaffAdminRole() {
+      return exists(/databases/$(database)/documents/staffRoles/$(request.auth.uid))
+        && get(/databases/$(database)/documents/staffRoles/$(request.auth.uid)).data.role in ['owner', 'admin'];
+    }
+
+    function isAdmin() {
+      return isVerifiedUser() && (isBootstrappedOwner() || hasStaffAdminRole());
+    }
+
+    function isValidId(id) {
+      return id is string
+        && id.size() >= 1
+        && id.size() <= 128
+        && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isValidSlug(slug) {
+      return slug is string
+        && slug.size() >= 1
+        && slug.size() <= 80
+        && slug.matches('^[a-z0-9]+(?:-[a-z0-9]+)*$');
+    }
+
+    function isValidHttpsUrl(url) {
+      return url is string
+        && url.size() >= 8
+        && url.size() <= 500
+        && url.matches('^https://[^\\s<>"\']+$');
+    }
+
+    function isOptionalHttpsUrl(data, field) {
+      return !(field in data)
+        || data[field] == null
+        || isValidHttpsUrl(data[field]);
+    }
+
+    function isOptionalBoundedString(data, field, minLen, maxLen) {
+      return !(field in data)
+        || data[field] == null
+        || (data[field] is string && data[field].size() >= minLen && data[field].size() <= maxLen);
+    }
+
+    function isBoundedStringList(value, maxItems) {
+      return value is list
+        && value.size() <= maxItems
+        && (value.size() == 0 || (value[0] is string && value[0].size() >= 1 && value[0].size() <= 60));
+    }
+
+    function userDocExists(userId) {
+      return exists(/databases/$(database)/documents/users/$(userId));
+    }
+
+    // -------------------------------------------------------------------------
+    // Pillar 2: Entity Validation Blueprints (no existing()/diff() inside)
+    // -------------------------------------------------------------------------
+    function isValidGame(data, gameId) {
+      return data.keys().hasAll([
+          'id', 'slug', 'title', 'shortDescription', 'description',
+          'categories', 'tags', 'status', 'featured', 'staffPick',
+          'isNew', 'supportsMobile', 'supportsDesktop', 'accentGradient',
+          'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'slug', 'title', 'shortDescription', 'description',
+          'categories', 'tags', 'coverUrl', 'launchUrl', 'status',
+          'featured', 'staffPick', 'isNew', 'supportsMobile',
+          'supportsDesktop', 'accentGradient', 'version',
+          'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.id)
+        && data.id == gameId
+        && isValidSlug(data.slug)
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 80
+        && data.shortDescription is string && data.shortDescription.size() >= 1 && data.shortDescription.size() <= 200
+        && data.description is string && data.description.size() >= 1 && data.description.size() <= 2000
+        && isBoundedStringList(data.categories, 5)
+        && isBoundedStringList(data.tags, 12)
+        && isOptionalHttpsUrl(data, 'coverUrl')
+        && isOptionalHttpsUrl(data, 'launchUrl')
+        && data.status in ['published', 'awaiting_url', 'draft', 'archived']
+        && data.featured is bool
+        && data.staffPick is bool
+        && data.isNew is bool
+        && data.supportsMobile is bool
+        && data.supportsDesktop is bool
+        && data.accentGradient is string && data.accentGradient.size() >= 1 && data.accentGradient.size() <= 120
+        && isOptionalBoundedString(data, 'version', 1, 40)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidCategory(data, categoryId) {
+      return data.keys().hasAll([
+          'id', 'slug', 'name', 'description', 'order', 'active', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'slug', 'name', 'description', 'order', 'active', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.id)
+        && data.id == categoryId
+        && data.slug is string && data.slug.size() >= 1 && data.slug.size() <= 60 && data.slug.matches('^[a-z0-9]+(?:-[a-z0-9]+)*$')
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 50
+        && data.description is string && data.description.size() <= 240
+        && data.order is int && data.order >= 0 && data.order <= 1000
+        && data.active is bool
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidUserPrivate(data, userId) {
+      return data.keys().hasAll([
+          'uid', 'email', 'displayName', 'themePreference',
+          'personalizationOptIn', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'uid', 'email', 'displayName', 'photoUrl', 'themePreference',
+          'personalizationOptIn', 'locale', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.uid)
+        && data.uid == userId
+        && data.email is string && data.email.size() >= 3 && data.email.size() <= 254
+        && data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 60
+        && isOptionalHttpsUrl(data, 'photoUrl')
+        && data.themePreference in ['dark', 'light', 'system']
+        && data.personalizationOptIn is bool
+        && isOptionalBoundedString(data, 'locale', 2, 20)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidPublicProfile(data, userId) {
+      return data.keys().hasAll([
+          'uid', 'displayName', 'isPublic', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'uid', 'displayName', 'bio', 'avatarUrl', 'bannerUrl',
+          'isPublic', 'featuredAchievementIds', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.uid)
+        && data.uid == userId
+        && data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 60
+        && isOptionalBoundedString(data, 'bio', 0, 280)
+        && isOptionalHttpsUrl(data, 'avatarUrl')
+        && isOptionalHttpsUrl(data, 'bannerUrl')
+        && data.isPublic is bool
+        && (
+          !('featuredAchievementIds' in data)
+          || isBoundedStringList(data.featuredAchievementIds, 6)
+        )
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidFavorite(data, userId, gameId) {
+      return data.keys().hasAll(['userId', 'gameId', 'createdAt'])
+        && data.keys().hasOnly(['userId', 'gameId', 'createdAt'])
+        && isValidId(data.userId)
+        && data.userId == userId
+        && isValidId(data.gameId)
+        && data.gameId == gameId
+        && data.createdAt is timestamp;
+    }
+
+    function isValidPlayHistory(data, userId, gameId) {
+      return data.keys().hasAll([
+          'userId', 'gameId', 'playCount', 'lastPlayedAt', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'userId', 'gameId', 'playCount', 'lastPlayedAt', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.userId)
+        && data.userId == userId
+        && isValidId(data.gameId)
+        && data.gameId == gameId
+        && data.playCount is int && data.playCount >= 1 && data.playCount <= 1000000
+        && data.lastPlayedAt is timestamp
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidGameSave(data, userId, gameId) {
+      return data.keys().hasAll(['userId', 'gameId', 'schemaVersion', 'data', 'updatedAt'])
+        && data.keys().hasOnly(['userId', 'gameId', 'schemaVersion', 'data', 'updatedAt'])
+        && isValidId(data.userId)
+        && data.userId == userId
+        && isValidId(data.gameId)
+        && data.gameId == gameId
+        && data.schemaVersion is int && data.schemaVersion >= 1 && data.schemaVersion <= 100
+        && data.data is map && data.data.size() <= 50
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidNotification(data, userId) {
+      return data.keys().hasAll([
+          'userId', 'title', 'body', 'type', 'read', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'userId', 'title', 'body', 'type', 'read', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.userId)
+        && data.userId == userId
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 120
+        && data.body is string && data.body.size() >= 1 && data.body.size() <= 500
+        && data.type in ['release', 'achievement', 'challenge', 'moderation', 'system']
+        && data.read is bool
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidStaffRole(data, userId) {
+      return data.keys().hasAll(['uid', 'role', 'assignedBy', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'role', 'assignedBy', 'createdAt', 'updatedAt'])
+        && isValidId(data.uid)
+        && data.uid == userId
+        && data.role in ['owner', 'admin', 'moderator', 'content_editor']
+        && isValidId(data.assignedBy)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidAuditLog(data) {
+      return data.keys().hasAll([
+          'actorId', 'action', 'targetType', 'targetId', 'summary', 'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'actorId', 'action', 'targetType', 'targetId', 'summary', 'createdAt'
+        ])
+        && isValidId(data.actorId)
+        && data.action is string && data.action.size() >= 1 && data.action.size() <= 80
+        && data.targetType is string && data.targetType.size() >= 1 && data.targetType.size() <= 60
+        && isValidId(data.targetId)
+        && data.summary is string && data.summary.size() >= 1 && data.summary.size() <= 500
+        && data.createdAt is timestamp;
+    }
+
+    function isValidAnnouncement(data, announcementId) {
+      return data.keys().hasAll([
+          'id', 'title', 'body', 'status', 'authorId', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'title', 'body', 'status', 'authorId', 'publishedAt', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.id)
+        && data.id == announcementId
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 120
+        && data.body is string && data.body.size() >= 1 && data.body.size() <= 4000
+        && data.status in ['draft', 'published', 'archived']
+        && isValidId(data.authorId)
+        && (!('publishedAt' in data) || data.publishedAt == null || data.publishedAt is timestamp)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidAchievementDefinition(data, achievementId) {
+      return data.keys().hasAll([
+          'id', 'title', 'description', 'category', 'rarity',
+          'xpReward', 'active', 'order', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'title', 'description', 'category', 'rarity',
+          'xpReward', 'gameId', 'active', 'order', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.id)
+        && data.id == achievementId
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 80
+        && data.description is string && data.description.size() >= 1 && data.description.size() <= 240
+        && data.category in ['platform', 'gameplay', 'social', 'collection', 'event']
+        && data.rarity in ['common', 'rare', 'epic', 'legendary']
+        && data.xpReward is int && data.xpReward >= 1 && data.xpReward <= 10000
+        && (!('gameId' in data) || data.gameId == null || isValidId(data.gameId))
+        && data.active is bool
+        && data.order is int && data.order >= 0 && data.order <= 10000
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidLeaderboard(data, boardId) {
+      return data.keys().hasAll([
+          'id', 'title', 'description', 'scope', 'sortDirection',
+          'active', 'order', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'title', 'description', 'scope', 'gameId', 'periodKey',
+          'sortDirection', 'active', 'order', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.id)
+        && data.id == boardId
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 80
+        && data.description is string && data.description.size() >= 1 && data.description.size() <= 240
+        && data.scope in ['global', 'game', 'weekly', 'monthly', 'event']
+        && (!('gameId' in data) || data.gameId == null || isValidId(data.gameId))
+        && (!('periodKey' in data) || data.periodKey == null || (data.periodKey is string && data.periodKey.size() >= 1 && data.periodKey.size() <= 40 && data.periodKey.matches('^[a-zA-Z0-9_\\-]+$')))
+        && data.sortDirection in ['desc', 'asc']
+        && data.active is bool
+        && data.order is int && data.order >= 0 && data.order <= 10000
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidChallengeDefinition(data, challengeId) {
+      return data.keys().hasAll([
+          'id', 'title', 'description', 'cadence', 'category',
+          'xpReward', 'targetCount', 'active', 'order', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'title', 'description', 'cadence', 'category',
+          'xpReward', 'targetCount', 'gameId', 'startsAt', 'endsAt',
+          'active', 'order', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.id)
+        && data.id == challengeId
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 80
+        && data.description is string && data.description.size() >= 1 && data.description.size() <= 240
+        && data.cadence in ['daily', 'weekly', 'seasonal', 'event']
+        && data.category in ['gameplay', 'collection', 'social', 'streak', 'event']
+        && data.xpReward is int && data.xpReward >= 1 && data.xpReward <= 10000
+        && data.targetCount is int && data.targetCount >= 1 && data.targetCount <= 100000
+        && (!('gameId' in data) || data.gameId == null || isValidId(data.gameId))
+        && (!('startsAt' in data) || data.startsAt == null || data.startsAt is timestamp)
+        && (!('endsAt' in data) || data.endsAt == null || data.endsAt is timestamp)
+        && data.active is bool
+        && data.order is int && data.order >= 0 && data.order <= 10000
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidStudioEvent(data, eventId) {
+      return data.keys().hasAll([
+          'id', 'slug', 'title', 'shortDescription', 'description',
+          'status', 'featured', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'slug', 'title', 'shortDescription', 'description',
+          'status', 'gameId', 'startsAt', 'endsAt', 'xpBonusLabel',
+          'featured', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.id)
+        && data.id == eventId
+        && isValidSlug(data.slug)
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 80
+        && data.shortDescription is string && data.shortDescription.size() >= 1 && data.shortDescription.size() <= 200
+        && data.description is string && data.description.size() >= 1 && data.description.size() <= 2000
+        && data.status in ['scheduled', 'live', 'ended', 'archived']
+        && (!('gameId' in data) || data.gameId == null || isValidId(data.gameId))
+        && (!('startsAt' in data) || data.startsAt == null || data.startsAt is timestamp)
+        && (!('endsAt' in data) || data.endsAt == null || data.endsAt is timestamp)
+        && isOptionalBoundedString(data, 'xpBonusLabel', 1, 40)
+        && data.featured is bool
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidGameReview(data, gameId, userId) {
+      return data.keys().hasAll([
+          'userId', 'gameId', 'authorName', 'rating', 'body', 'status',
+          'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'userId', 'gameId', 'authorName', 'rating', 'title', 'body',
+          'status', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.userId)
+        && data.userId == userId
+        && isValidId(data.gameId)
+        && data.gameId == gameId
+        && data.authorName is string && data.authorName.size() >= 1 && data.authorName.size() <= 60
+        && data.rating is int && data.rating >= 1 && data.rating <= 5
+        && isOptionalBoundedString(data, 'title', 0, 80)
+        && data.body is string && data.body.size() >= 1 && data.body.size() <= 1000
+        && data.status in ['published', 'hidden', 'removed']
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidModerationReport(data, reportId) {
+      return data.keys().hasAll([
+          'id', 'reporterId', 'targetType', 'targetId', 'reason',
+          'details', 'status', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'reporterId', 'targetType', 'targetId', 'reason',
+          'details', 'status', 'resolutionNote', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.id)
+        && data.id == reportId
+        && isValidId(data.reporterId)
+        && data.targetType in ['game', 'review', 'player', 'bug']
+        && isValidId(data.targetId)
+        && data.reason in ['broken_build', 'inappropriate', 'cheating', 'spam', 'other']
+        && data.details is string && data.details.size() >= 1 && data.details.size() <= 1000
+        && data.status in ['open', 'reviewing', 'resolved', 'dismissed']
+        && isOptionalBoundedString(data, 'resolutionNote', 0, 500)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    // -------------------------------------------------------------------------
+    // Collection Security Rules (Every blueprint path explicitly matched)
+    // -------------------------------------------------------------------------
+
+    match /games/{gameId} {
+      allow get: if isValidId(gameId)
+        && ((resource != null && resource.data.status == 'published') || isAdmin());
+      allow list: if resource.data.status == 'published' || isAdmin();
+      allow create: if isAdmin()
+        && isValidId(gameId)
+        && isValidGame(incoming(), gameId)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isAdmin()
+        && isValidId(gameId)
+        && isValidGame(incoming(), gameId)
+        && incoming().id == existing().id
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'slug', 'title', 'shortDescription', 'description',
+          'categories', 'tags', 'coverUrl', 'launchUrl', 'status',
+          'featured', 'staffPick', 'isNew', 'supportsMobile',
+          'supportsDesktop', 'accentGradient', 'version', 'updatedAt'
+        ]);
+      allow delete: if isAdmin() && isValidId(gameId);
+
+      // Subcollection: one review per verified user per game (doc ID == userId)
+      match /reviews/{userId} {
+        allow get: if isValidId(gameId) && isValidId(userId)
+          && ((resource != null && resource.data.status == 'published') || isOwner(userId) || isAdmin());
+        allow list: if resource.data.status == 'published'
+          || (isSignedIn() && resource.data.userId == request.auth.uid)
+          || isAdmin();
+        allow create: if isVerifiedOwner(userId)
+          && isValidId(gameId)
+          && isValidId(userId)
+          && isValidGameReview(incoming(), gameId, userId)
+          && incoming().status == 'published'
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time;
+        allow update: if isValidId(gameId)
+          && isValidId(userId)
+          && isValidGameReview(incoming(), gameId, userId)
+          && incoming().userId == existing().userId
+          && incoming().gameId == existing().gameId
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && (
+            (
+              isVerifiedOwner(userId)
+              && existing().status == 'published'
+              && incoming().status == 'published'
+              && incoming().diff(existing()).affectedKeys().hasOnly([
+                'authorName', 'rating', 'title', 'body', 'updatedAt'
+              ])
+            )
+            || (
+              isAdmin()
+              && incoming().diff(existing()).affectedKeys().hasOnly([
+                'status', 'updatedAt'
+              ])
+            )
+          );
+        allow delete: if isValidId(gameId) && isValidId(userId)
+          && (isVerifiedOwner(userId) || isAdmin());
+      }
+    }
+
+    match /categories/{categoryId} {
+      allow get: if isValidId(categoryId)
+        && ((resource != null && resource.data.active == true) || isAdmin());
+      allow list: if resource.data.active == true || isAdmin();
+      allow create: if isAdmin()
+        && isValidId(categoryId)
+        && isValidCategory(incoming(), categoryId)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isAdmin()
+        && isValidId(categoryId)
+        && isValidCategory(incoming(), categoryId)
+        && incoming().id == existing().id
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'slug', 'name', 'description', 'order', 'active', 'updatedAt'
+        ]);
+      allow delete: if isAdmin() && isValidId(categoryId);
+    }
+
+    match /achievements/{achievementId} {
+      allow get: if isValidId(achievementId)
+        && ((resource != null && resource.data.active == true) || isAdmin());
+      allow list: if resource.data.active == true || isAdmin();
+      allow create: if isAdmin()
+        && isValidId(achievementId)
+        && isValidAchievementDefinition(incoming(), achievementId)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isAdmin()
+        && isValidId(achievementId)
+        && isValidAchievementDefinition(incoming(), achievementId)
+        && incoming().id == existing().id
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'title', 'description', 'category', 'rarity',
+          'xpReward', 'gameId', 'active', 'order', 'updatedAt'
+        ]);
+      allow delete: if isAdmin() && isValidId(achievementId);
+    }
+
+    match /leaderboards/{boardId} {
+      allow get: if isValidId(boardId)
+        && ((resource != null && resource.data.active == true) || isAdmin());
+      allow list: if resource.data.active == true || isAdmin();
+      allow create: if isAdmin()
+        && isValidId(boardId)
+        && isValidLeaderboard(incoming(), boardId)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isAdmin()
+        && isValidId(boardId)
+        && isValidLeaderboard(incoming(), boardId)
+        && incoming().id == existing().id
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'title', 'description', 'scope', 'gameId', 'periodKey',
+          'sortDirection', 'active', 'order', 'updatedAt'
+        ]);
+      allow delete: if isAdmin() && isValidId(boardId);
+
+      // Subcollection: trusted verified leaderboard scores (client writes strictly denied)
+      match /entries/{entryId} {
+        allow get: if isValidId(boardId) && isValidId(entryId)
+          && ((resource != null && resource.data.verified == true) || (resource != null && isOwner(resource.data.userId)) || isAdmin());
+        allow list: if resource.data.verified == true
+          || (isSignedIn() && resource.data.userId == request.auth.uid)
+          || isAdmin();
+        allow create, update, delete: if false;
+      }
+    }
+
+    match /challenges/{challengeId} {
+      allow get: if isValidId(challengeId)
+        && ((resource != null && resource.data.active == true) || isAdmin());
+      allow list: if resource.data.active == true || isAdmin();
+      allow create: if isAdmin()
+        && isValidId(challengeId)
+        && isValidChallengeDefinition(incoming(), challengeId)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isAdmin()
+        && isValidId(challengeId)
+        && isValidChallengeDefinition(incoming(), challengeId)
+        && incoming().id == existing().id
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'title', 'description', 'cadence', 'category',
+          'xpReward', 'targetCount', 'gameId', 'startsAt', 'endsAt',
+          'active', 'order', 'updatedAt'
+        ]);
+      allow delete: if isAdmin() && isValidId(challengeId);
+    }
+
+    match /events/{eventId} {
+      allow get: if isValidId(eventId)
+        && ((resource != null && resource.data.status in ['scheduled', 'live', 'ended']) || isAdmin());
+      allow list: if resource.data.status in ['scheduled', 'live', 'ended'] || isAdmin();
+      allow create: if isAdmin()
+        && isValidId(eventId)
+        && isValidStudioEvent(incoming(), eventId)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isAdmin()
+        && isValidId(eventId)
+        && isValidStudioEvent(incoming(), eventId)
+        && incoming().id == existing().id
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'slug', 'title', 'shortDescription', 'description',
+          'status', 'gameId', 'startsAt', 'endsAt', 'xpBonusLabel',
+          'featured', 'updatedAt'
+        ]);
+      allow delete: if isAdmin() && isValidId(eventId);
+    }
+
+    match /users/{userId} {
+      // Strictly PII-isolated: only owner or admin can get; only admin can list.
+      allow get: if isValidId(userId) && (isOwner(userId) || isAdmin());
+      allow list: if isAdmin();
+      allow create: if isVerifiedOwner(userId)
+        && isValidId(userId)
+        && isValidUserPrivate(incoming(), userId)
+        && incoming().email == request.auth.token.email
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(userId)
+        && isValidUserPrivate(incoming(), userId)
+        && incoming().uid == existing().uid
+        && incoming().email == existing().email
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          (
+            isVerifiedOwner(userId)
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'displayName', 'photoUrl', 'themePreference',
+              'personalizationOptIn', 'locale', 'updatedAt'
+            ])
+          )
+          || (
+            isAdmin()
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'displayName', 'photoUrl', 'themePreference',
+              'personalizationOptIn', 'locale', 'updatedAt'
+            ])
+          )
+        );
+      allow delete: if isValidId(userId) && (isVerifiedOwner(userId) || isAdmin());
+
+      // Subcollection: favorites (Master Gate requires parent /users/{userId})
+      match /favorites/{gameId} {
+        allow get: if isValidId(userId) && isValidId(gameId)
+          && (isOwner(userId) || isAdmin());
+        allow list: if (isOwner(userId) && resource.data.userId == request.auth.uid) || isAdmin();
+        allow create: if isVerifiedOwner(userId)
+          && isValidId(userId)
+          && isValidId(gameId)
+          && isValidFavorite(incoming(), userId, gameId)
+          && incoming().createdAt == request.time
+          && userDocExists(userId);
+        allow update: if false;
+        allow delete: if isValidId(userId) && isValidId(gameId)
+          && (isVerifiedOwner(userId) || isAdmin());
+      }
+
+      // Subcollection: history (monotonically incremented by +1)
+      match /history/{gameId} {
+        allow get: if isValidId(userId) && isValidId(gameId)
+          && (isOwner(userId) || isAdmin());
+        allow list: if (isOwner(userId) && resource.data.userId == request.auth.uid) || isAdmin();
+        allow create: if isVerifiedOwner(userId)
+          && isValidId(userId)
+          && isValidId(gameId)
+          && isValidPlayHistory(incoming(), userId, gameId)
+          && incoming().playCount == 1
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && incoming().lastPlayedAt == request.time
+          && userDocExists(userId);
+        allow update: if isValidId(userId)
+          && isValidId(gameId)
+          && isValidPlayHistory(incoming(), userId, gameId)
+          && incoming().userId == existing().userId
+          && incoming().gameId == existing().gameId
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().lastPlayedAt == request.time
+          && (
+            (
+              isVerifiedOwner(userId)
+              && incoming().playCount == existing().playCount + 1
+              && incoming().diff(existing()).affectedKeys().hasOnly([
+                'playCount', 'lastPlayedAt', 'updatedAt'
+              ])
+            )
+            || isAdmin()
+          );
+        allow delete: if isValidId(userId) && isValidId(gameId)
+          && (isVerifiedOwner(userId) || isAdmin());
+      }
+
+      // Subcollection: compact cloud game saves
+      match /saves/{gameId} {
+        allow get: if isValidId(userId) && isValidId(gameId)
+          && (isOwner(userId) || isAdmin());
+        allow list: if (isOwner(userId) && resource.data.userId == request.auth.uid) || isAdmin();
+        allow create: if isVerifiedOwner(userId)
+          && isValidId(userId)
+          && isValidId(gameId)
+          && isValidGameSave(incoming(), userId, gameId)
+          && incoming().updatedAt == request.time
+          && userDocExists(userId);
+        allow update: if isValidId(userId)
+          && isValidId(gameId)
+          && isValidGameSave(incoming(), userId, gameId)
+          && incoming().userId == existing().userId
+          && incoming().gameId == existing().gameId
+          && incoming().updatedAt == request.time
+          && (
+            (
+              isVerifiedOwner(userId)
+              && incoming().diff(existing()).affectedKeys().hasOnly([
+                'schemaVersion', 'data', 'updatedAt'
+              ])
+            )
+            || isAdmin()
+          );
+        allow delete: if isValidId(userId) && isValidId(gameId)
+          && (isVerifiedOwner(userId) || isAdmin());
+      }
+
+      // Subcollection: trusted achievement unlocks (client writes denied)
+      match /achievements/{achievementId} {
+        allow get: if isValidId(userId) && isValidId(achievementId)
+          && (isOwner(userId) || isAdmin());
+        allow list: if (isOwner(userId) && resource.data.userId == request.auth.uid) || isAdmin();
+        allow create, update, delete: if false;
+      }
+
+      // Subcollection: trusted player XP & level summary (client writes denied)
+      match /progression/{docId} {
+        allow get: if isValidId(userId) && isValidId(docId)
+          && (isOwner(userId) || isAdmin());
+        allow list: if (isOwner(userId) && resource.data.userId == request.auth.uid) || isAdmin();
+        allow create, update, delete: if false;
+      }
+
+      // Subcollection: immutable idempotent XP ledger (client writes denied)
+      match /xpLedger/{eventId} {
+        allow get: if isValidId(userId) && isValidId(eventId)
+          && (isOwner(userId) || isAdmin());
+        allow list: if (isOwner(userId) && resource.data.userId == request.auth.uid) || isAdmin();
+        allow create, update, delete: if false;
+      }
+
+      // Subcollection: trusted challenge progress & exact-once claim state (client writes denied)
+      match /challengeProgress/{challengeId} {
+        allow get: if isValidId(userId) && isValidId(challengeId)
+          && (isOwner(userId) || isAdmin());
+        allow list: if (isOwner(userId) && resource.data.userId == request.auth.uid) || isAdmin();
+        allow create, update, delete: if false;
+      }
+
+      // Subcollection: player notifications (admin create, owner mark-read)
+      match /notifications/{notificationId} {
+        allow get: if isValidId(userId) && isValidId(notificationId)
+          && (isOwner(userId) || isAdmin());
+        allow list: if (isOwner(userId) && resource.data.userId == request.auth.uid) || isAdmin();
+        allow create: if isAdmin()
+          && isValidId(userId)
+          && isValidId(notificationId)
+          && isValidNotification(incoming(), userId)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && userDocExists(userId);
+        allow update: if isValidId(userId)
+          && isValidId(notificationId)
+          && isValidNotification(incoming(), userId)
+          && incoming().userId == existing().userId
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && (
+            (
+              isVerifiedOwner(userId)
+              && incoming().diff(existing()).affectedKeys().hasOnly([
+                'read', 'updatedAt'
+              ])
+            )
+            || isAdmin()
+          );
+        allow delete: if isValidId(userId) && isValidId(notificationId)
+          && (isVerifiedOwner(userId) || isAdmin());
+      }
+    }
+
+    match /publicProfiles/{userId} {
+      // Split PII-free public profile
+      allow get: if isValidId(userId)
+        && ((resource != null && resource.data.isPublic == true) || isOwner(userId) || isAdmin());
+      allow list: if resource.data.isPublic == true
+        || (isSignedIn() && resource.data.uid == request.auth.uid)
+        || isAdmin();
+      allow create: if isVerifiedOwner(userId)
+        && isValidId(userId)
+        && isValidPublicProfile(incoming(), userId)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && existsAfter(/databases/$(database)/documents/users/$(userId));
+      allow update: if isValidId(userId)
+        && isValidPublicProfile(incoming(), userId)
+        && incoming().uid == existing().uid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          (
+            isVerifiedOwner(userId)
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'displayName', 'bio', 'avatarUrl', 'bannerUrl',
+              'isPublic', 'featuredAchievementIds', 'updatedAt'
+            ])
+          )
+          || (
+            isAdmin()
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'displayName', 'bio', 'avatarUrl', 'bannerUrl',
+              'isPublic', 'featuredAchievementIds', 'updatedAt'
+            ])
+          )
+        );
+      allow delete: if isValidId(userId) && (isVerifiedOwner(userId) || isAdmin());
+    }
+
+    match /staffRoles/{userId} {
+      // Trusted RBAC assignments: readable by self/admin; writable only by bootstrapped owner.
+      allow get: if isValidId(userId) && (isOwner(userId) || isAdmin());
+      allow list: if isAdmin();
+      allow create: if isBootstrappedOwner()
+        && isValidId(userId)
+        && isValidStaffRole(incoming(), userId)
+        && incoming().assignedBy == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isBootstrappedOwner()
+        && isValidId(userId)
+        && isValidStaffRole(incoming(), userId)
+        && incoming().uid == existing().uid
+        && incoming().createdAt == existing().createdAt
+        && incoming().assignedBy == request.auth.uid
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'role', 'assignedBy', 'updatedAt'
+        ]);
+      allow delete: if isBootstrappedOwner() && isValidId(userId);
+    }
+
+    match /auditLogs/{logId} {
+      // Append-only administrative audit logs (immutable once created).
+      allow get: if isValidId(logId) && isAdmin();
+      allow list: if isAdmin();
+      allow create: if isAdmin()
+        && isValidId(logId)
+        && isValidAuditLog(incoming())
+        && incoming().actorId == request.auth.uid
+        && incoming().createdAt == request.time;
+      allow update, delete: if false;
+    }
+
+    match /announcements/{announcementId} {
+      allow get: if isValidId(announcementId)
+        && ((resource != null && resource.data.status == 'published') || isAdmin());
+      allow list: if resource.data.status == 'published' || isAdmin();
+      allow create: if isAdmin()
+        && isValidId(announcementId)
+        && isValidAnnouncement(incoming(), announcementId)
+        && incoming().authorId == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isAdmin()
+        && isValidId(announcementId)
+        && isValidAnnouncement(incoming(), announcementId)
+        && incoming().id == existing().id
+        && incoming().authorId == existing().authorId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'title', 'body', 'status', 'publishedAt', 'updatedAt'
+        ]);
+      allow delete: if isAdmin() && isValidId(announcementId);
+    }
+
+    match /reports/{reportId} {
+      allow get: if isValidId(reportId)
+        && ((resource != null && isOwner(resource.data.reporterId)) || isAdmin());
+      allow list: if (isSignedIn() && resource.data.reporterId == request.auth.uid) || isAdmin();
+      allow create: if isVerifiedUser()
+        && isValidId(reportId)
+        && isValidModerationReport(incoming(), reportId)
+        && incoming().reporterId == request.auth.uid
+        && incoming().status == 'open'
+        && (!('resolutionNote' in incoming()) || incoming().resolutionNote == null)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isAdmin()
+        && isValidId(reportId)
+        && isValidModerationReport(incoming(), reportId)
+        && incoming().id == existing().id
+        && incoming().reporterId == existing().reporterId
+        && incoming().targetType == existing().targetType
+        && incoming().targetId == existing().targetId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'status', 'resolutionNote', 'updatedAt'
+        ]);
+      allow delete: if isAdmin() && isValidId(reportId);
+    }
+
+    match /test/{docId} {
+      // Read-only single-doc probe for startup Firestore connectivity check.
+      allow get: if docId == 'connection';
+      allow list, create, update, delete: if false;
+    }
+  }
+}

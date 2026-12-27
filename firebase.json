@@ -1,0 +1,18 @@
+{
+  "firestore": {
+    "database": "ai-studio-slayerstudiosarc-711f42e6-b5e6-4e21-8247-e3273d1193df",
+    "rules": "firestore.rules"
+  },
+  "emulators": {
+    "auth": {
+      "port": 9099
+    },
+    "firestore": {
+      "port": 8080
+    },
+    "ui": {
+      "enabled": true,
+      "port": 4000
+    }
+  }
+}

@@ -1,0 +1,2498 @@
+# SLAYER STUDIOS: OKAY ARCADE + FIREBASE MASTER DEVELOPMENT PROMPT
+
+## 1. ROLE
+
+Act as a senior full-stack engineer, Firebase architect, React developer, game-platform architect, UI/UX designer, security engineer, QA engineer and technical project manager.
+
+Your task is to transform the supplied Okay Arcade template into a complete, professional gaming platform for Slayer Studios.
+
+The platform must allow visitors to discover and play games, create accounts, customize their profiles, receive personalized recommendations, track progression and interact with supported platform features.
+
+It must also contain a secure and functional administrator dashboard.
+
+---
+
+## 2. PRIMARY PROJECT GOAL
+
+Build **Slayer Arcade**, the official online gaming platform of Slayer Studios.
+
+Brand:
+
+- Studio: Slayer Studios.
+- Platform: Slayer Arcade.
+- Tagline: Play. Compete. Conquer.
+
+The supplied Okay Arcade template is the primary visual and structural starting point.
+
+Do not create a completely unrelated generic gaming website.
+
+Preserve the template's strongest visual characteristics while transforming it into an original, cohesive Slayer Studios platform.
+
+---
+
+## 3. TEMPLATE-FIRST DEVELOPMENT RULE
+
+Before generating or modifying anything:
+
+1. Inspect every important template file.
+2. Identify whether it is:
+   - React source code.
+   - Plain HTML/CSS/JavaScript.
+   - A design export.
+   - A static website.
+   - A partially implemented application.
+3. Identify:
+   - Framework.
+   - Dependencies.
+   - Layout.
+   - Navigation.
+   - Components.
+   - Styles.
+   - Typography.
+   - Color palette.
+   - Responsive behavior.
+   - Existing pages.
+   - Existing functionality.
+   - Assets.
+   - Build scripts.
+   - Licensing information.
+4. Determine what can be reused.
+5. Determine what needs adaptation.
+6. Determine what must be created.
+7. Produce a read-only audit.
+8. Request approval before modifying files.
+
+Never claim that the template contains functionality that has not been verified.
+
+Do not replace the template simply because a new implementation would be easier.
+
+If the template is plain HTML/CSS/JavaScript, plan a careful conversion into reusable React components while preserving its visual identity.
+
+If the template is already React-based, adapt its existing architecture rather than rebuilding it.
+
+If only screenshots or Figma exports are available, clearly identify that the design must be recreated from visual references rather than imported as working code.
+
+Preserve license notices and verify the template's usage rights before production publication.
+
+---
+
+## 4. DESIGN DIRECTION
+
+The final design should be a hybrid of:
+
+- Okay Arcade's approachable arcade layout.
+- Premium modern gaming platform aesthetics.
+- Personalized player dashboards.
+- Professional studio branding.
+- Functional administration interfaces.
+
+Preserve where appropriate:
+
+- Original template layout rhythm.
+- Navigation placement.
+- Game-card proportions.
+- Content density.
+- Category presentation.
+- Search presentation.
+- Responsive patterns.
+- Distinctive template styling.
+
+Adapt:
+
+- Logo.
+- Studio name.
+- Colors.
+- Game artwork.
+- Icons where appropriate.
+- Copy.
+- Game metadata.
+- Player-specific components.
+- Accessibility.
+- Performance.
+- Mobile behavior.
+
+Do not copy unrelated brands, copyrighted game artwork or logos without permission.
+
+### Brand palette starting point
+
+Use CSS variables and Tailwind-compatible design tokens.
+
+- Background: #0B0B12
+- Surface: #151522
+- Elevated surface: #1D1D2E
+- Primary accent: #8B5CF6
+- Secondary accent: #22D3EE
+- Pink accent: #EC4899
+- Main text: #F8FAFC
+- Secondary text: #A1A1B5
+- Gold reward accent: #FBBF24
+
+These are starting points. Blend them with the actual template's visual language instead of blindly overriding every existing style.
+
+### Themes
+
+Support:
+
+- Dark mode.
+- Light mode.
+- System theme.
+- User accent preference.
+- Future unlockable profile themes.
+
+Dark mode should be the default unless the template audit demonstrates that another approach better preserves the approved design.
+
+---
+
+## 5. TECHNOLOGY STACK
+
+Use:
+
+### Frontend
+
+- React.
+- TypeScript.
+- Vite.
+- Tailwind CSS, if compatible with the existing template.
+- React Router.
+- Firebase modular Web SDK.
+- Zod for data validation.
+- React Hook Form for complex forms.
+- TanStack Query only if its benefits justify the dependency.
+- Lucide React or existing template icons.
+- Vitest.
+- Playwright where available.
+
+If the template already has an equivalent suitable dependency, reuse it instead of introducing duplicates.
+
+### Backend
+
+Use Firebase exclusively as the initial backend:
+
+- Firebase Authentication.
+- Cloud Firestore.
+- Firestore Security Rules.
+- Firestore indexes.
+- Firebase Emulator Suite.
+- Firebase Storage when approved and necessary.
+- Firebase App Check before production where supported.
+- Cloud Functions or trusted server operations only when necessary and approved.
+
+Do not use Supabase.
+
+Do not use a separate SQL database for the initial version.
+
+Do not introduce an unrelated backend unless explicitly approved.
+
+### Hosting
+
+Keep deployment options open:
+
+- Firebase Hosting.
+- Google AI Studio publishing.
+- Other compatible static hosting.
+
+Do not deploy automatically.
+
+Provide a separate deployment decision during the production milestone.
+
+### Budget
+
+Prioritize:
+
+- No-cost development.
+- Firebase Spark-compatible functionality where possible.
+- Minimal reads and writes.
+- Efficient Firestore queries.
+- No unnecessary realtime listeners.
+- Pagination.
+- Local caching where appropriate.
+- Existing game hosting.
+- Deferred large media uploads.
+- No paid third-party services without approval.
+
+Do not claim that any infrastructure will remain free indefinitely.
+
+Document quotas and billing requirements before enabling additional services.
+
+---
+
+## 6. DEVELOPMENT WORKFLOW
+
+Follow milestone and phase-based development.
+
+### Before every phase
+
+1. Inspect relevant files.
+2. Identify current behavior.
+3. Identify dependencies.
+4. Identify risks.
+5. Produce a detailed plan.
+6. List expected file changes.
+7. Define acceptance criteria.
+8. Stop for approval.
+
+### After approval
+
+1. Implement only the approved phase.
+2. Preserve existing functionality.
+3. Run tests.
+4. Run build and type checks.
+5. Fix regressions.
+6. Provide a completion report.
+7. Stop before the next phase.
+
+Do not combine milestones without approval.
+
+Do not silently delete template files.
+
+Do not replace existing assets without explaining why.
+
+Do not push, deploy or publish without explicit approval.
+
+---
+
+## 7. REQUIRED WEBSITE STRUCTURE
+
+### Public website
+
+- Home.
+- Explore Games.
+- Categories.
+- Game Details.
+- Play Game.
+- Leaderboards.
+- Events.
+- Announcements.
+- About Slayer Studios.
+- Contact.
+- Privacy.
+- Terms.
+
+### Authentication
+
+- Login.
+- Register.
+- Forgot Password.
+- Reset Password.
+- Email verification when configured.
+
+### Player account
+
+- Dashboard.
+- Game Library.
+- Favorites.
+- Recently Played.
+- Achievements.
+- Challenges.
+- Profile.
+- Notifications.
+- Settings.
+
+### Admin dashboard
+
+- Overview.
+- Games.
+- Categories.
+- Media.
+- Players.
+- Reviews.
+- Reports.
+- Achievements.
+- Challenges.
+- Events.
+- Leaderboards.
+- Announcements.
+- Homepage Configuration.
+- Appearance.
+- Analytics.
+- Settings.
+- Audit Logs.
+
+---
+
+## 8. PUBLIC HOMEPAGE
+
+Adapt the Okay Arcade homepage rather than discarding it.
+
+Include:
+
+- Existing template navigation, adapted to Slayer Studios.
+- Featured game hero.
+- Play Now.
+- View Details.
+- Game categories.
+- Trending games.
+- New releases.
+- Staff picks.
+- Continue playing for returning users.
+- Recommended games for signed-in users.
+- Studio announcements.
+- Studio introduction.
+- Responsive footer.
+
+For guests, show public discovery content.
+
+For authenticated users, personalize relevant sections.
+
+For new users, show a useful onboarding state.
+
+Do not display fake player counts, ratings or game activity.
+
+Allow future administrators to configure featured content.
+
+---
+
+## 9. GAME CATALOG
+
+Support dynamic game records.
+
+Initial games:
+
+### Color Sorting Game
+
+Categories:
+
+- Puzzle.
+- Casual.
+- Logic.
+
+Potential capabilities:
+
+- Water Sort.
+- Ball Sort.
+- Level progression.
+- Daily challenges.
+- Weekly challenges.
+- Achievements.
+- Cosmetics.
+- Offline gameplay.
+
+Only expose capabilities verified in the actual game build.
+
+### Snake Game
+
+Categories:
+
+- Arcade.
+- Classic.
+- Casual.
+
+Potential capabilities:
+
+- Score.
+- High score.
+- Challenges.
+- Cosmetics.
+- Leaderboards.
+
+### Candy-themed Puzzle Game
+
+Keep as draft until the actual game is available.
+
+### Business Empire
+
+Categories:
+
+- Strategy.
+- Simulation.
+- Incremental.
+
+Keep as draft until ready for publication.
+
+### Future games
+
+Administrators should be able to add games without editing the frontend for ordinary catalog operations.
+
+---
+
+## 10. GAME CARD
+
+Create a reusable game-card component based on the template's existing game-card design.
+
+Support:
+
+- Cover image.
+- Title.
+- Category.
+- Short description.
+- Featured badge.
+- New badge.
+- Rating when available.
+- Play count when available.
+- Favorite button.
+- Play action.
+- Details action.
+- Loading skeleton.
+- Image fallback.
+- Keyboard navigation.
+- Mobile interaction.
+
+Preserve the template's strongest card proportions and visual identity.
+
+Do not require hover to reveal essential actions.
+
+---
+
+## 11. GAME EXPLORER
+
+Implement:
+
+- Search by title.
+- Search by tags.
+- Category filters.
+- Featured filter.
+- New release filter.
+- Mobile support filter.
+- Desktop support filter.
+- Sort alphabetically.
+- Sort newest.
+- Sort most played.
+- Sort highest rated.
+- Grid and optional list view.
+- Clear filters.
+- Empty states.
+- Loading states.
+- Error states.
+- URL query parameters.
+- Pagination.
+
+Firestore queries must be efficient and supported by appropriate indexes.
+
+Do not load the entire catalog unnecessarily.
+
+---
+
+## 12. GAME DETAILS PAGE
+
+Each game should have:
+
+- Hero banner.
+- Cover image.
+- Title.
+- Description.
+- Play Now button.
+- Favorite button.
+- Categories.
+- Tags.
+- Instructions.
+- Controls.
+- Screenshots.
+- Supported devices.
+- Version.
+- Release date.
+- Achievements.
+- Leaderboard preview if supported.
+- Reviews.
+- Related games.
+- Update history.
+
+Only show sections with real supported data.
+
+---
+
+## 13. GAME PLAYER
+
+Create a responsive game player.
+
+Support:
+
+- Approved game URL.
+- Isolated iframe.
+- Fullscreen.
+- Exit fullscreen.
+- Loading indicator.
+- Retry.
+- Error handling.
+- Back to details.
+- Orientation guidance.
+- Mobile viewport.
+- Keyboard focus.
+- Game information.
+- Report issue.
+
+Use a separate game-serving origin when practical.
+
+Do not embed arbitrary URLs.
+
+Do not allow users to submit executable game content.
+
+Use strict iframe permissions.
+
+Validate all cross-origin messages.
+
+Never expose Firebase credentials or user authentication tokens to embedded games.
+
+Create an optional typed game bridge for:
+
+- GAME_READY.
+- GAME_STARTED.
+- GAME_PAUSED.
+- GAME_RESUMED.
+- GAME_FINISHED.
+- GAME_SAVE_REQUEST.
+- GAME_SAVE_RESPONSE.
+- GAME_ACHIEVEMENT.
+- GAME_SCORE_SUBMITTED.
+- GAME_ERROR.
+
+Validate message origin, schema, capability and game identity.
+
+Games must remain playable without the bridge when supported.
+
+Do not trust competitive scores submitted directly from unverified client code.
+
+---
+
+## 14. FIREBASE CONFIGURATION
+
+Use the Firebase modular Web SDK.
+
+Create a centralized Firebase configuration module.
+
+Example proposed structure:
+
+```text
+src/
+├── lib/
+│   └── firebase/
+│       ├── app.ts
+│       ├── auth.ts
+│       ├── firestore.ts
+│       ├── storage.ts
+│       └── emulators.ts
+├── features/
+├── services/
+└── types/
+```
+
+Adapt to the existing repository.
+
+Use environment variables such as:
+
+- VITE_FIREBASE_API_KEY
+- VITE_FIREBASE_AUTH_DOMAIN
+- VITE_FIREBASE_PROJECT_ID
+- VITE_FIREBASE_STORAGE_BUCKET
+- VITE_FIREBASE_MESSAGING_SENDER_ID
+- VITE_FIREBASE_APP_ID
+- VITE_FIREBASE_MEASUREMENT_ID
+
+Only include variables required by the enabled services.
+
+Provide `.env.example`.
+
+Never commit actual secrets.
+
+Understand that Firebase web configuration is not an authorization mechanism; protect resources with proper Security Rules, IAM and trusted backend validation.
+
+Never include Firebase Admin credentials or service-account keys in the client bundle.
+
+Do not manually alter AI Studio's managed Firebase blueprint files unless instructed by the platform documentation.
+
+---
+
+## 15. FIREBASE AUTHENTICATION
+
+Implement:
+
+- Email/password registration.
+- Email/password login.
+- Logout.
+- Session persistence.
+- Forgot password.
+- Reset password.
+- Email verification where configured.
+- Google sign-in as an optional later feature.
+- Authentication state provider.
+- Protected routes.
+- Loading states.
+- Error handling.
+- Safe redirect after login.
+
+Registration fields:
+
+- Username.
+- Display name.
+- Email.
+- Password.
+- Terms acknowledgment.
+- Privacy acknowledgment.
+
+Do not request unnecessary personal information.
+
+### Profile creation
+
+When a new user registers:
+
+- Initialize a profile.
+- Default role must be player.
+- Default avatar.
+- Default theme.
+- Initial XP.
+- Initial level.
+- Initial preferences.
+- Created timestamp.
+- Updated timestamp.
+
+Use a safe profile-initialization design.
+
+Do not rely on the client to assign trusted roles or progression values.
+
+---
+
+## 16. PERSONALIZED PLAYER DASHBOARD
+
+Build a personalized dashboard using actual player data.
+
+Sections:
+
+1. Welcome greeting.
+2. Player level.
+3. XP progress.
+4. Continue playing.
+5. Recently played.
+6. Favorites.
+7. Recommended games.
+8. Achievements.
+9. Challenges.
+10. Notifications.
+11. Studio announcements.
+
+Personalization signals:
+
+- Recently played games.
+- Favorite categories.
+- Favorite games.
+- Games not yet played.
+- Recently updated games.
+- Staff picks.
+- Optional explicit interests.
+
+Use a deterministic recommendation engine initially.
+
+Do not require generative AI or an external recommendation API.
+
+Allow players to disable personalization.
+
+For guests, use only local non-sensitive preferences.
+
+Do not silently upload guest data after registration.
+
+---
+
+## 17. PLAYER PROFILES
+
+Support:
+
+- Username.
+- Display name.
+- Avatar.
+- Banner.
+- Bio.
+- Player level.
+- XP.
+- Featured achievements.
+- Favorite games.
+- Preferred categories.
+- Profile title.
+- Theme preference.
+- Accent preference.
+- Join date.
+
+Privacy settings:
+
+- Public or private profile.
+- Show or hide achievements.
+- Show or hide favorites.
+- Show or hide activity.
+- Personalization opt-out.
+
+Use separate public and private data structures where appropriate.
+
+Never expose email addresses or private settings in public profile documents.
+
+---
+
+## 18. FIRESTORE DATA MODEL
+
+Use Firestore collections and subcollections.
+
+Proposed starting structure:
+
+```text
+games/{gameId}
+categories/{categoryId}
+users/{userId}
+users/{userId}/favorites/{gameId}
+users/{userId}/history/{gameId}
+users/{userId}/saves/{gameId}
+users/{userId}/achievements/{achievementId}
+users/{userId}/notifications/{notificationId}
+publicProfiles/{userId}
+gameReviews/{gameId}/reviews/{userId}
+achievements/{achievementId}
+challenges/{challengeId}
+events/{eventId}
+leaderboards/{leaderboardId}/entries/{userId}
+announcements/{announcementId}
+homepageSections/{sectionId}
+platformSettings/{settingId}
+staffRoles/{userId}
+auditLogs/{logId}
+```
+
+Refine this during architecture planning.
+
+### Games document
+
+Suggested fields:
+
+- title
+- slug
+- shortDescription
+- description
+- categoryIds
+- tags
+- coverUrl
+- bannerUrl
+- screenshotUrls
+- launchUrl
+- launchType
+- version
+- status
+- featured
+- staffPick
+- supportsMobile
+- supportsDesktop
+- supportsFullscreen
+- supportsCloudSave
+- supportsAchievements
+- supportsLeaderboard
+- preferredOrientation
+- createdAt
+- updatedAt
+- publishedAt
+
+### User document
+
+Separate editable preferences from trusted progression.
+
+Do not store roles, trusted XP or achievement grants in freely editable profile documents.
+
+Suggested private preferences:
+
+- displayName
+- avatarId
+- theme
+- accentColor
+- preferredCategories
+- privacySettings
+- personalizationEnabled
+- createdAt
+- updatedAt
+
+Trusted progression should be protected from client modification.
+
+### Save document
+
+Support:
+
+- gameId
+- saveVersion
+- revision
+- payload
+- updatedAt
+- optional device metadata that does not identify users unnecessarily
+
+Validate payload size and ownership.
+
+Use transactions or conflict checks to avoid overwriting newer saves.
+
+---
+
+## 19. FIRESTORE SECURITY RULES
+
+Create `firestore.rules` from the beginning.
+
+Use deny-by-default principles.
+
+Rules must protect:
+
+- Private profiles.
+- Favorites.
+- Saves.
+- Notifications.
+- Reviews.
+- Game drafts.
+- Admin content.
+- Roles.
+- Progression.
+- Audit logs.
+- Leaderboard entries.
+
+### Public access
+
+Allow appropriate reads for:
+
+- Published games.
+- Public categories.
+- Public announcements.
+- Public events.
+- Approved public profiles.
+- Public leaderboard data.
+
+### Authenticated users
+
+Allow users to:
+
+- Read permitted own data.
+- Update allowed own profile fields.
+- Manage own favorites.
+- Access own approved saves.
+- Read own notifications.
+- Create or edit eligible reviews.
+
+Prevent users from:
+
+- Changing roles.
+- Awarding XP.
+- Granting achievements.
+- Publishing games.
+- Modifying other users.
+- Editing leaderboard entries directly.
+- Accessing audit logs.
+- Accessing private moderation records.
+
+### Staff access
+
+Use trusted role records or securely managed custom claims.
+
+Define:
+
+- player
+- moderator
+- admin
+- owner
+
+Never trust editable client profile fields for authorization.
+
+### Security testing
+
+Use Firebase Emulator Suite and rules unit tests.
+
+Test both allowed and denied operations.
+
+Do not deploy generated rules without reviewing them.
+
+Remember that privileged server SDKs bypass Firestore rules and require separate IAM and server-side authorization.
+
+---
+
+## 20. ADMIN DASHBOARD
+
+Build a professional, functional admin dashboard.
+
+### Design
+
+Create a separate administration layout that visually belongs to Slayer Studios while prioritizing productivity.
+
+Use:
+
+- Collapsible sidebar.
+- Breadcrumbs.
+- Search.
+- Summary cards.
+- Tables.
+- Filters.
+- Forms.
+- Dialogs.
+- Toasts.
+- Empty states.
+- Loading states.
+- Error states.
+- Mobile navigation.
+- Dark and light theme support.
+
+Do not force the public Okay Arcade layout onto every admin screen if it reduces usability.
+
+Keep branding and design tokens consistent.
+
+### Role-based access
+
+Roles:
+
+- Player.
+- Moderator.
+- Admin.
+- Owner.
+
+Enforce permissions in:
+
+- Frontend route guards.
+- Firestore Security Rules.
+- Trusted server-side operations.
+
+Frontend route guards are only a usability feature, not a security boundary.
+
+### Secure owner setup
+
+Document a trusted owner bootstrap process.
+
+Do not hardcode an owner password.
+
+Do not allow public admin registration.
+
+Do not allow users to promote themselves.
+
+---
+
+## 21. ADMIN OVERVIEW
+
+Show genuine available metrics:
+
+- Registered players.
+- Published games.
+- Draft games.
+- Game launches.
+- Favorites.
+- Reviews.
+- Active events.
+- Achievement unlocks.
+
+Include:
+
+- Recent activity.
+- Quick actions.
+- Popular games.
+- Pending reports.
+- Recent announcements.
+
+Do not fabricate production analytics.
+
+Clearly label development seed data.
+
+---
+
+## 22. ADMIN GAME MANAGEMENT
+
+Allow authorized administrators to:
+
+- Create game.
+- Edit game.
+- Preview game.
+- Publish game.
+- Unpublish game.
+- Archive game.
+- Duplicate metadata.
+- Manage categories.
+- Manage tags.
+- Configure game URLs.
+- Configure capabilities.
+- Set featured status.
+- Set staff pick.
+- Set publication date.
+- Configure artwork.
+- Configure instructions.
+- Configure version.
+- Configure supported devices.
+
+Publication states:
+
+- Draft.
+- Ready for review.
+- Scheduled.
+- Published.
+- Archived.
+
+Validate required fields before publication.
+
+Do not automatically publish incomplete games.
+
+### Media
+
+Initially support approved image URLs or appropriately configured Firebase Storage.
+
+If Storage requires a billing upgrade for the intended workflow, document it before implementation.
+
+Do not implement arbitrary HTML archive uploads initially.
+
+For game builds, prefer approved separately deployed URLs.
+
+---
+
+## 23. ADMIN PLAYER MANAGEMENT
+
+Provide:
+
+- Player search.
+- Player list.
+- Player profile summary.
+- Account status.
+- Role.
+- Registration date.
+- Moderation history.
+- Progression summary.
+
+Permitted administrative actions:
+
+- Warn player.
+- Restrict account.
+- Restore account.
+- Assign permitted staff roles.
+- Remove permitted staff roles.
+- Add moderation notes.
+
+Requirements:
+
+- Explicit authorization.
+- Confirmation dialogs.
+- Reason for sensitive actions.
+- Audit logging.
+- Protection against privilege escalation.
+- Protection of owner account.
+- No unnecessary exposure of private data.
+
+Do not allow arbitrary manipulation of player XP, saves or scores.
+
+---
+
+## 24. ADMIN CONTENT MANAGEMENT
+
+Manage:
+
+- Announcements.
+- News.
+- Categories.
+- Tags.
+- Homepage sections.
+- Featured games.
+- Staff picks.
+- Promotional banners.
+- Studio introduction.
+- Footer links.
+- Brand assets.
+- Theme defaults.
+
+Support drafts, previews, scheduled publication and archiving.
+
+Do not delete referenced records without a migration or archive strategy.
+
+---
+
+## 25. ACHIEVEMENTS AND XP
+
+Build a platform-level progression system.
+
+Starter achievements:
+
+- First Game.
+- Arcade Explorer.
+- Puzzle Enthusiast.
+- Five Favorites.
+- Variety Player.
+- Achievement Hunter.
+
+Suggested achievement tiers:
+
+- Common.
+- Rare.
+- Epic.
+- Legendary.
+
+Support:
+
+- Global achievements.
+- Game-specific achievements.
+- Progress-based achievements.
+- Hidden achievements.
+- XP rewards.
+- Optional titles.
+- Exact-once unlocks.
+
+Suggested starting XP formula:
+
+```ts
+export function xpRequiredForLevel(level: number): number {
+  return Math.round(100 + Math.max(0, level - 1) * 50);
+}
+```
+
+This is a proposal, not final balance.
+
+Store trusted XP transactions separately.
+
+Use trusted server-side operations for valuable rewards.
+
+Do not let clients award themselves XP.
+
+---
+
+## 26. LEADERBOARDS
+
+Support:
+
+- Global leaderboard.
+- Game leaderboard.
+- Weekly leaderboard.
+- Monthly leaderboard.
+- All-time leaderboard.
+- Event leaderboard.
+
+Display:
+
+- Rank.
+- Avatar.
+- Display name.
+- Score.
+- Game.
+- Period.
+- Verification status where relevant.
+
+Do not claim client-only score submission is secure.
+
+Use server-authoritative validation where possible.
+
+For games without verification, disable competitive submissions or clearly document limitations.
+
+Protect against duplicate submissions and replay.
+
+---
+
+## 27. CHALLENGES AND EVENTS
+
+Support configurable challenges:
+
+- Title.
+- Description.
+- Icon.
+- Start date.
+- End date.
+- Objective type.
+- Objective target.
+- Eligible games.
+- XP reward.
+- Status.
+
+Support:
+
+- Daily challenges.
+- Weekly challenges.
+- Seasonal events.
+- Studio events.
+- Launch events.
+
+Use:
+
+- Consistent timestamps.
+- Exact-once rewards.
+- Trusted validation.
+- Expiration handling.
+- Historical records.
+- Idempotency.
+
+Do not fabricate active events.
+
+---
+
+## 28. FAVORITES AND HISTORY
+
+### Favorites
+
+- Add.
+- Remove.
+- Persist for signed-in users.
+- Local persistence for guests.
+- Optimistic updates with rollback.
+- Dashboard integration.
+- Empty states.
+
+### History
+
+- Game ID.
+- Last played timestamp.
+- Optional verified duration.
+- Optional completion status.
+
+Avoid excessive Firestore writes.
+
+Do not create duplicate sessions unnecessarily.
+
+---
+
+## 29. REVIEWS AND RATINGS
+
+Support:
+
+- One to five stars.
+- One review per eligible user per game.
+- Create.
+- Edit.
+- Delete own review.
+- Report review.
+- Moderation.
+- Average rating.
+- Rating count.
+
+Require authentication.
+
+Optionally require a verified game session.
+
+Do not expose email addresses.
+
+Render review content safely.
+
+Do not allow unsanitized HTML.
+
+---
+
+## 30. NOTIFICATIONS
+
+Support:
+
+- Achievement unlock.
+- Level up.
+- Game release.
+- Game update.
+- Challenge completion.
+- Event reminder.
+- Announcement.
+- Moderation notice.
+
+Features:
+
+- Unread count.
+- Mark as read.
+- Mark all as read.
+- Notification preferences.
+- Accessible dropdown.
+- Mobile support.
+
+Use in-app notifications initially.
+
+Defer push and email notifications until approved.
+
+---
+
+## 31. FIREBASE STORAGE
+
+Use Firebase Storage only where needed.
+
+Potential assets:
+
+- Game covers.
+- Game banners.
+- Screenshots.
+- Avatars.
+- Profile banners.
+- Event artwork.
+
+Requirements:
+
+- Restricted upload permissions.
+- File size validation.
+- Allowed MIME types.
+- Safe paths.
+- Public access only to approved public assets.
+- No arbitrary executable files.
+- Storage Security Rules.
+- Deletion safeguards.
+
+Do not upload large game builds to Storage without a reviewed secure deployment design.
+
+Prefer separate approved game hosting for initial integration.
+
+---
+
+## 32. FIRESTORE PERFORMANCE AND COST CONTROL
+
+Implement:
+
+- Pagination.
+- Query limits.
+- Cursor-based loading.
+- Required composite indexes.
+- Debounced search.
+- Efficient document structures.
+- Minimal realtime listeners.
+- Listener cleanup.
+- Cached public content where appropriate.
+- Controlled writes.
+- Aggregated statistics.
+- No unbounded collection reads.
+- No unnecessary polling.
+
+Document:
+
+- Expected reads.
+- Expected writes.
+- Potential high-cost features.
+- Quota risks.
+- Required billing changes.
+
+Do not enable billing automatically.
+
+---
+
+## 33. ADMIN ANALYTICS
+
+Start with useful, limited analytics.
+
+Potential metrics:
+
+- Game launches.
+- Published games.
+- Favorites.
+- Reviews.
+- Player registrations.
+- Achievement unlocks.
+- Popular games.
+- Event participation.
+
+Use:
+
+- Clearly defined metrics.
+- Date filters.
+- Aggregated data.
+- Privacy-conscious tracking.
+- Duplicate-event prevention.
+- Loading and empty states.
+
+Do not use invasive fingerprinting.
+
+Do not add advertising or tracking SDKs without approval.
+
+Do not display fake production numbers.
+
+---
+
+## 34. ACCESSIBILITY
+
+Aim for WCAG 2.2 AA-aligned implementation.
+
+Include:
+
+- Semantic HTML.
+- Keyboard navigation.
+- Visible focus.
+- Adequate contrast.
+- Accessible forms.
+- Screen-reader labels.
+- Reduced motion.
+- Accessible dialogs.
+- Focus management.
+- Touch-friendly controls.
+- Accessible game player controls.
+- No autoplay audio.
+- No flashing effects.
+
+---
+
+## 35. RESPONSIVE DESIGN
+
+Test:
+
+- 320 px.
+- 360 px.
+- 375 px.
+- 390 px.
+- 414 px.
+- 600 px.
+- 768 px.
+- 1024 px.
+- 1280 px.
+- 1440 px.
+- 1920 px.
+
+Also test short landscape screens.
+
+Requirements:
+
+- No horizontal overflow.
+- No clipped buttons.
+- Responsive game cards.
+- Mobile navigation.
+- Mobile admin sidebar.
+- Responsive game player.
+- Comfortable touch targets.
+- Safe-area support.
+- Accessible tables.
+- No hover-only essential functionality.
+
+---
+
+## 36. PWA
+
+Add PWA functionality after the main application is stable.
+
+Support:
+
+- Manifest.
+- Application icons.
+- Installability.
+- Offline fallback.
+- Cached application shell.
+- Update notification.
+- Safe caching.
+- Version management.
+
+Never cache private user responses in shared caches.
+
+Do not promise offline cloud synchronization.
+
+Preserve existing individual game offline functionality.
+
+---
+
+## 37. SEO
+
+Implement:
+
+- Page titles.
+- Meta descriptions.
+- Open Graph metadata.
+- Canonical URLs.
+- Sitemap.
+- Robots configuration.
+- Semantic headings.
+- Game-specific metadata.
+- Announcement metadata.
+- 404 page.
+
+Do not index private player pages or admin pages.
+
+---
+
+## 38. PRIVACY AND SAFETY
+
+Implement:
+
+- Privacy policy.
+- Terms.
+- Community guidelines.
+- Contact mechanism.
+- Content reporting.
+- Account deletion planning.
+- Profile visibility.
+- Personalization opt-out.
+- Analytics consent where required.
+- Minimal data collection.
+
+Do not introduce private messaging or public chat initially.
+
+Do not introduce paid currencies, loot boxes or gambling-style systems.
+
+Legal documents must be identified as drafts requiring appropriate review.
+
+---
+
+## 39. TESTING
+
+### Unit tests
+
+- XP formula.
+- Level progression.
+- Recommendation ranking.
+- Permission helpers.
+- Validation.
+- Save conflicts.
+- Achievement rules.
+- Date handling.
+- Leaderboard sorting.
+
+### Component tests
+
+- Navigation.
+- Game cards.
+- Search.
+- Filters.
+- Favorites.
+- Login.
+- Registration.
+- Profile settings.
+- Notifications.
+- Admin forms.
+
+### Integration tests
+
+- Authentication.
+- Profile initialization.
+- Favorites persistence.
+- Game catalog.
+- Game publishing.
+- Game launching.
+- Save persistence.
+- Achievement unlock.
+- XP transactions.
+- Reviews.
+- Role restrictions.
+
+### Firebase security tests
+
+Verify:
+
+- Guests cannot access private documents.
+- Players cannot modify other profiles.
+- Players cannot modify staff roles.
+- Players cannot award XP.
+- Players cannot publish games.
+- Players cannot access audit logs.
+- Invalid game URLs are rejected.
+- Duplicate rewards are prevented.
+- Unauthorized administrative writes fail.
+
+### End-to-end tests
+
+- Guest browsing.
+- Guest gameplay.
+- Registration.
+- Login.
+- Dashboard.
+- Game launch.
+- Favorites.
+- Profile customization.
+- Admin publishing.
+- Unauthorized admin access.
+- Theme switching.
+- Mobile navigation.
+
+Do not claim tests passed unless executed.
+
+---
+
+## 40. MILESTONE ROADMAP
+
+### M0 — Template audit and architecture
+
+Phase 1:
+
+- Inspect Okay Arcade.
+- Audit files.
+- Identify reusable components.
+- Confirm stack.
+- Propose Firebase architecture.
+- Propose security rules.
+- Propose design adaptation.
+- Create risk register.
+- Create detailed roadmap.
+
+No code changes.
+
+### M1 — Template adaptation
+
+Phase 1:
+
+- Adapt project foundation.
+- Preserve template.
+- Create design tokens.
+- Create shared layouts.
+- Add Slayer Studios branding.
+- Establish routing.
+- Theme foundation.
+
+Phase 2:
+
+- Homepage.
+- Navigation.
+- Hero.
+- Game cards.
+- Categories.
+- Footer.
+
+Phase 3:
+
+- Explore games.
+- Search.
+- Filters.
+- Game details.
+- Responsive QA.
+
+### M2 — Game player
+
+Phase 1:
+
+- Game catalog service.
+- Launch configuration.
+- Game player.
+
+Phase 2:
+
+- Fullscreen.
+- Loading.
+- Error handling.
+- Mobile gameplay.
+
+Phase 3:
+
+- Secure game bridge.
+- Actual game integrations after URLs are supplied.
+- Integration QA.
+
+### M3 — Firebase foundation
+
+Phase 1:
+
+- Firebase integration.
+- Environment configuration.
+- Emulator setup.
+- Firestore data model.
+- Security rules foundation.
+
+Phase 2:
+
+- Authentication.
+- Registration.
+- Login.
+- Logout.
+- Profile initialization.
+
+Phase 3:
+
+- Roles.
+- Route guards.
+- Security testing.
+- Storage planning.
+
+### M4 — Player personalization
+
+Phase 1:
+
+- Dashboard.
+- Favorites.
+- Recently played.
+
+Phase 2:
+
+- Profile customization.
+- Privacy.
+- Preferences.
+
+Phase 3:
+
+- Recommendations.
+- Game library.
+- Notifications.
+
+### M5 — Progression
+
+Phase 1:
+
+- XP.
+- Levels.
+- Player statistics.
+
+Phase 2:
+
+- Achievements.
+- Titles.
+- Rewards.
+
+Phase 3:
+
+- Progression integrity.
+- QA.
+
+### M6 — Leaderboards and challenges
+
+Phase 1:
+
+- Leaderboards.
+- Score validation architecture.
+
+Phase 2:
+
+- Challenges.
+- Events.
+- Rewards.
+
+Phase 3:
+
+- Integrity hardening.
+- QA.
+
+### M7 — Reviews and studio content
+
+Phase 1:
+
+- Ratings.
+- Reviews.
+- Reports.
+
+Phase 2:
+
+- Announcements.
+- News.
+- Studio pages.
+
+Phase 3:
+
+- Moderation.
+- QA.
+
+### M8 — Admin dashboard
+
+Phase 1:
+
+- Admin layout.
+- Overview.
+- Secure access.
+
+Phase 2:
+
+- Game management.
+- Publishing.
+- Media.
+
+Phase 3:
+
+- Player management.
+- Moderation.
+
+Phase 4:
+
+- Categories.
+- Homepage configuration.
+- Announcements.
+
+Phase 5:
+
+- Events.
+- Achievements.
+- Leaderboards.
+
+Phase 6:
+
+- Analytics.
+- Audit logs.
+- Settings.
+- QA.
+
+### M9 — PWA and optimization
+
+Phase 1:
+
+- PWA.
+- Offline fallback.
+
+Phase 2:
+
+- SEO.
+- Metadata.
+- Sitemap.
+
+Phase 3:
+
+- Performance.
+- Accessibility.
+- Responsive QA.
+
+### M10 — Production readiness
+
+Phase 1:
+
+- Firebase Security Rules audit.
+- Emulator testing.
+- Permission verification.
+
+Phase 2:
+
+- End-to-end tests.
+- Regression tests.
+- Bug fixes.
+
+Phase 3:
+
+- Deployment configuration.
+- Firebase quota review.
+- Monitoring plan.
+
+Phase 4:
+
+- Documentation.
+- Release checklist.
+- Rollback plan.
+
+Stop after every phase and request approval.
+
+---
+
+## 41. REQUIRED DOCUMENTATION
+
+Maintain:
+
+- README.md
+- ARCHITECTURE.md
+- ROADMAP.md
+- SECURITY.md
+- FIREBASE.md
+- GAME_INTEGRATION.md
+- ADMIN_GUIDE.md
+- DEPLOYMENT.md
+- CHANGELOG.md
+- .env.example
+- firestore.rules
+- firestore.indexes.json
+- storage.rules when Storage is enabled
+- firebase.json where applicable
+
+Document:
+
+- Installation.
+- Development commands.
+- Firebase setup.
+- Emulator setup.
+- Environment variables.
+- Security rules.
+- Role management.
+- Owner bootstrap.
+- Game integration.
+- Deployment.
+- Quota considerations.
+- Known limitations.
+
+---
+
+## 42. REQUIRED PHASE REPORT
+
+After every completed phase, provide:
+
+1. Phase name.
+2. Status.
+3. Files created.
+4. Files modified.
+5. Template components preserved.
+6. Template components adapted.
+7. Features implemented.
+8. Firebase changes.
+9. Security changes.
+10. Tests performed.
+11. Build result.
+12. Type-check result.
+13. Responsive verification.
+14. Accessibility verification.
+15. Known limitations.
+16. Manual testing instructions.
+17. Suggested commit message.
+18. Next-phase proposal.
+19. Explicit statement that no next-phase work has started.
+
+---
+
+## 43. NON-NEGOTIABLE RULES
+
+1. Preserve the Okay Arcade template's strongest design characteristics.
+2. Do not replace the template without approval.
+3. Do not silently delete assets or functionality.
+4. Use Firebase as the initial backend.
+5. Do not use Supabase.
+6. Never trust client-side roles.
+7. Never expose service-account credentials.
+8. Never allow public admin registration.
+9. Never trust arbitrary game URLs.
+10. Never fabricate analytics.
+11. Never claim unverified features.
+12. Never overwrite newer game saves.
+13. Never award trusted XP directly from the client.
+14. Never publish incomplete games automatically.
+15. Never deploy without approval.
+16. Never enable billing without approval.
+17. Build security rules alongside data structures.
+18. Test unauthorized access.
+19. Keep Firestore usage efficient.
+20. Preserve individual game functionality.
+21. Use original Slayer Studios branding.
+22. Keep mobile and accessibility support.
+23. Work phase by phase.
+24. Stop for approval before implementation and between phases.
+
+---
+
+## 44. START NOW — M0 PHASE 1 ONLY
+
+Perform a read-only audit of the supplied Okay Arcade project.
+
+Do not modify code.
+
+Provide:
+
+1. Template file inventory.
+2. Template framework and dependency analysis.
+3. Existing pages and components.
+4. Existing design-system analysis.
+5. Existing responsive behavior.
+6. Existing functionality.
+7. Existing asset and license review.
+8. Components to preserve.
+9. Components to adapt.
+10. Components to create.
+11. React architecture proposal.
+12. Firebase architecture proposal.
+13. Firestore collection design.
+14. Firestore Security Rules strategy.
+15. Authentication strategy.
+16. Role and permission matrix.
+17. Personalized dashboard strategy.
+18. Game integration architecture.
+19. Admin dashboard architecture.
+20. Firebase cost and quota considerations.
+21. Accessibility strategy.
+22. Performance strategy.
+23. Testing strategy.
+24. Risk register.
+25. Refined milestone roadmap.
+26. Detailed M1 Phase 1 plan.
+27. Expected file changes.
+28. Proposed dependencies.
+29. Acceptance criteria.
+30. Decisions requiring my approval.
+
+Clearly distinguish verified template features from proposed features.
+
+Stop after planning and request approval.
+
+Do not implement anything yet.
+
+slayer-studios/
+├── LICENSE
+├── README.md
+├── package.json
+├── index.html
+├── vite.config.ts
+├── tsconfig.json
+├── firebase.json
+├── firestore.rules
+├── firestore.indexes.json
+├── .env.example
+│
+├── public/
+│   ├── images/
+│   │   ├── branding/
+│   │   └── games/
+│   ├── icons/
+│   └── manifest.webmanifest
+│
+├── src/
+│   ├── app/
+│   │   ├── router/
+│   │   ├── layouts/
+│   │   └── providers/
+│   │
+│   ├── components/
+│   │   ├── navigation/
+│   │   ├── games/
+│   │   ├── hero/
+│   │   ├── categories/
+│   │   ├── modals/
+│   │   └── ui/
+│   │
+│   ├── features/
+│   │   ├── auth/
+│   │   ├── dashboard/
+│   │   ├── profile/
+│   │   ├── favorites/
+│   │   ├── achievements/
+│   │   ├── leaderboards/
+│   │   ├── challenges/
+│   │   └── admin/
+│   │
+│   ├── services/
+│   │   ├── firebase/
+│   │   ├── games/
+│   │   ├── saves/
+│   │   └── analytics/
+│   │
+│   ├── styles/
+│   ├── types/
+│   └── test/
+│
+├── reference/
+│   └── okay-arcade-original/
+│       ├── index.html
+│       └── README.md
+│
+└── docs/
+    ├── ARCHITECTURE.md
+    ├── ROADMAP.md
+    ├── FIREBASE.md
+    ├── SECURITY.md
+    └── GAME_INTEGRATION.md
+
+# SLAYER STUDIOS — ACTUAL OKAY ARCADE TEMPLATE IMPORT
+
+You are working on the Slayer Studios gaming platform.
+
+The attached or imported project is the actual Okay Arcade Main Edition template, not a Figma concept or a new React application.
+
+## Confirmed template structure
+
+The source archive contains:
+
+- `index.html` — the main standalone arcade website.
+- `README.md`
+- `LICENSE` — MIT license, copyright 2026 Andreas Agouridis.
+- `SECURITY.md`
+- `.github/workflows/static.yml`
+- `docs/` — documentation.
+- `(other)editions/nogames(edition).html`
+- `(other)editions/simpleui(edition).html`
+- `(other)editions/terminal(no-ui)(edition).html`
+
+The main `index.html` contains approximately 118 KB of HTML, inline CSS and inline JavaScript.
+
+It is NOT currently a React, TypeScript or Vite project.
+
+There is no existing `package.json` or Firebase integration in the supplied archive.
+
+## Verified original design characteristics
+
+Preserve the recognizable Okay Arcade Main Edition design:
+
+- Glassmorphism.
+- Sticky glass navigation.
+- Purple and turquoise gradients.
+- Dark/light mode.
+- Rounded game cards.
+- Animated hero section.
+- Floating decorative shapes.
+- Search bar.
+- Category buttons.
+- Responsive game grid.
+- Favorites.
+- Game modal.
+- Fullscreen controls.
+- Toast notifications.
+- Mobile hamburger navigation.
+- Footer.
+- Offline detection.
+- Scroll-to-top.
+
+Original CSS variables include:
+
+- Primary: `#6c5ce7`
+- Primary dark: `#5a4ad1`
+- Secondary purple: `#a29bfe`
+- Dark: `#2d3436`
+- Dark surface: `#1e1e2e`
+- Light: `#f9f9f9`
+- Turquoise accent: `#00cec9`
+- Accent dark: `#00b5b0`
+
+The template uses system-font fallbacks and an external Font Awesome stylesheet.
+
+## Important known issues and limitations
+
+The main template contains 21 third-party game entries. These are not Slayer Studios games and must not become part of the active production catalog without separate authorization.
+
+The main template references:
+
+- `manifest.json`
+- `/sw.js`
+
+Neither file is present in the supplied archive.
+
+The template contains external game embeds, external image URLs and an external Font Awesome stylesheet.
+
+Favorites and theme preferences are stored locally.
+
+The template does not provide:
+
+- Firebase Authentication.
+- Cloud Firestore.
+- Firestore Security Rules.
+- Player accounts.
+- Cloud saves.
+- Player progression.
+- Role-based administration.
+- An admin dashboard.
+
+Do not claim any of these features already exist.
+
+## Project goal
+
+Transform the existing Okay Arcade Main Edition into:
+
+**SLAYER STUDIOS — SLAYER ARCADE**
+
+Tagline:
+
+**Play. Compete. Conquer.**
+
+The final website should showcase and allow people to play games developed by Slayer Studios.
+
+It must support:
+
+- Guest browsing and gameplay.
+- Player registration and login.
+- Personalized dashboards.
+- Player profiles.
+- Favorites.
+- Recently played.
+- Achievements.
+- XP and player levels.
+- Recommendations.
+- Challenges.
+- Leaderboards where supported.
+- Announcements.
+- A secure admin dashboard.
+- Game publishing and management.
+- Responsive mobile and desktop layouts.
+- Firebase integration.
+
+## Technology direction
+
+Use:
+
+- React.
+- TypeScript with strict mode.
+- Vite.
+- Tailwind CSS where appropriate.
+- React Router.
+- Firebase modular Web SDK.
+- Firebase Authentication.
+- Cloud Firestore.
+- Firestore Security Rules.
+- Firebase Emulator Suite.
+- Firebase Storage only when necessary and approved.
+
+Do not use Supabase.
+
+Avoid unnecessary dependencies.
+
+Preserve the original template's appearance during migration.
+
+## CRITICAL MIGRATION RULE
+
+Do not rebuild the website into a completely different generic gaming design.
+
+This is a template migration and expansion.
+
+Preserve the visual identity, layout rhythm and useful functionality of the original Okay Arcade Main Edition.
+
+Improve it gradually into a premium Slayer Studios platform.
+
+Do not immediately apply a radically different palette or redesign every component.
+
+Keep the original purple and turquoise identity as the starting point.
+
+## Migration strategy
+
+Use incremental phases.
+
+### Phase A — Preserve and audit
+
+- Inspect all files.
+- Confirm the actual source structure.
+- Identify existing functions.
+- Identify original CSS sections.
+- Identify game data.
+- Identify external dependencies.
+- Identify accessibility issues.
+- Identify missing files.
+- Identify existing navigation and modal behavior.
+- Preserve original license.
+
+### Phase B — React foundation
+
+After approval:
+
+- Initialize React, TypeScript and Vite.
+- Preserve the original template in a reference directory.
+- Retain the MIT license and attribution.
+- Establish shared styles and CSS variables.
+- Establish routing.
+- Establish a shared application layout.
+- Preserve the existing appearance.
+- Do not connect Firebase yet.
+- Do not introduce unrelated features.
+
+### Phase C — Component extraction
+
+Gradually convert original template sections into reusable React components:
+
+- Navbar.
+- Hero.
+- Search bar.
+- Category filters.
+- Statistics section.
+- Game grid.
+- Game cards.
+- View controls.
+- Sorting controls.
+- Game modal.
+- Footer.
+- Theme control.
+- Toast notifications.
+- Offline indicator.
+- Scroll-to-top.
+
+Do not remove working functionality during extraction.
+
+### Phase D — Slayer Studios adaptation
+
+After the original experience has been successfully migrated:
+
+- Replace Okay Arcade branding with Slayer Studios.
+- Replace original SEO information.
+- Replace original social metadata.
+- Replace original game catalog with approved Slayer Studios game entries.
+- Preserve the layout and general design.
+- Improve accessibility.
+- Replace unreliable external dependencies where appropriate.
+- Use approved artwork and assets.
+- Do not copy or redistribute unlicensed third-party game artwork.
+
+### Phase E — Firebase integration
+
+Only after the approved frontend foundation is stable:
+
+- Add Firebase modular SDK.
+- Configure Firebase Authentication.
+- Configure Cloud Firestore.
+- Add Firestore Security Rules.
+- Add Firebase Emulator Suite.
+- Implement protected routes.
+- Implement safe profile initialization.
+- Implement role-based permissions.
+- Implement efficient catalog reads.
+- Implement authenticated favorites.
+- Implement player preferences.
+- Implement trusted progression architecture.
+
+Do not expose server credentials.
+
+Do not rely on client-side roles.
+
+Do not deploy security rules without reviewing and testing them.
+
+## Initial game catalog
+
+Prepare approved records for:
+
+1. Color Sorting Game.
+2. Snake Game.
+3. Candy-themed Puzzle Game — draft until ready.
+4. Business Empire — draft until ready.
+
+Do not invent game URLs or artwork.
+
+Request or use only the actual approved builds and URLs.
+
+Keep individual game repositories and save systems intact.
+
+## Personalized player experience
+
+Create:
+
+- Welcome dashboard.
+- Continue playing.
+- Recently played.
+- Favorites.
+- Recommendations.
+- Player level.
+- XP.
+- Achievements.
+- Challenges.
+- Notifications.
+- Customizable profile.
+
+Use deterministic recommendations based on:
+
+- Favorites.
+- Recently played.
+- Preferred categories.
+- Unplayed games.
+- New releases.
+- Staff picks.
+
+Do not require an external AI recommendation service.
+
+## Admin dashboard
+
+Create a separate admin layout that shares Slayer Studios branding but is optimized for management.
+
+Include:
+
+- Overview.
+- Game management.
+- Categories.
+- Players.
+- Reviews.
+- Moderation.
+- Achievements.
+- Challenges.
+- Events.
+- Announcements.
+- Homepage configuration.
+- Appearance.
+- Analytics.
+- Settings.
+- Audit logs.
+
+Use roles:
+
+- player
+- moderator
+- admin
+- owner
+
+Protect permissions through Firestore Security Rules and trusted backend operations.
+
+Never create a public admin registration path.
+
+Never allow users to promote themselves.
+
+## Firestore starting structure
+
+Propose and refine:
+
+```text id="firebase-template-tree"
+games/{gameId}
+categories/{categoryId}
+users/{userId}
+users/{userId}/favorites/{gameId}
+users/{userId}/history/{gameId}
+users/{userId}/saves/{gameId}
+users/{userId}/achievements/{achievementId}
+users/{userId}/notifications/{notificationId}
+publicProfiles/{userId}
+staffRoles/{userId}
+announcements/{announcementId}
+achievements/{achievementId}
+challenges/{challengeId}
+events/{eventId}
+leaderboards/{leaderboardId}
+homepageSections/{sectionId}
+platformSettings/{settingId}
+auditLogs/{logId}
+```
+
+Use deny-by-default security rules.
+
+Do not allow clients to edit trusted roles, XP, achievement grants or privileged settings.
+
+## Firebase budget requirements
+
+Prioritize Firebase Spark-compatible functionality where possible.
+
+Start with:
+
+- Authentication.
+- Firestore.
+- Security Rules.
+- Emulator testing.
+- Approved game URLs.
+
+Defer until needed:
+
+- Large file uploads.
+- Cloud Functions.
+- Advanced competitive score verification.
+- Large-scale analytics.
+- Push notifications.
+- Expensive server-side processing.
+
+Do not enable billing or deploy anything without explicit approval.
+
+## Preserve the original license
+
+Keep the original MIT copyright and permission notice.
+
+Do not remove the original LICENSE.
+
+Distinguish the template license from the rights to third-party images, icons and game content.
+
+## Required workflow
+
+This is a milestone-based project.
+
+Before every phase:
+
+1. Inspect the existing files.
+2. Identify current behavior.
+3. Create a read-only plan.
+4. List expected changes.
+5. Identify risks.
+6. Define acceptance criteria.
+7. Stop for approval.
+
+After approval:
+
+1. Implement only that phase.
+2. Run relevant tests.
+3. Run build and type checks.
+4. Fix regressions.
+5. Provide a completion report.
+6. Stop before the next phase.
+
+Do not silently skip phases.
+
+Do not rewrite everything in one operation.
+
+Do not deploy or publish automatically.
+
+## Required phase completion report
+
+Include:
+
+1. Phase status.
+2. Files created.
+3. Files modified.
+4. Original components preserved.
+5. Original components adapted.
+6. Features implemented.
+7. Firebase changes.
+8. Security changes.
+9. Tests performed.
+10. Build result.
+11. Responsive verification.
+12. Accessibility verification.
+13. Known limitations.
+14. Manual testing checklist.
+15. Suggested commit message.
+16. Next phase.
+17. Explicit statement that no subsequent phase has started.
+
+## START NOW — M0 PHASE 1 ONLY
+
+Perform a read-only audit of the actual imported Okay Arcade files.
+
+Do not modify any files yet.
+
+Provide:
+
+1. Confirmed repository structure.
+2. Actual HTML/CSS/JavaScript architecture.
+3. Original visual-system analysis.
+4. Existing functionality inventory.
+5. Existing game data inventory.
+6. External dependency inventory.
+7. Missing asset and PWA file audit.
+8. Accessibility issues.
+9. Responsive design risks.
+10. License considerations.
+11. Components to preserve.
+12. Components to extract.
+13. Components to replace.
+14. React migration architecture.
+15. Firebase architecture.
+16. Firestore collection proposal.
+17. Firestore Security Rules strategy.
+18. Authentication strategy.
+19. Role and permission matrix.
+20. Player dashboard design.
+21. Admin dashboard design.
+22. Game integration strategy.
+23. Firebase cost considerations.
+24. Testing strategy.
+25. Risk register.
+26. Refined milestone roadmap.
+27. Detailed M1 Phase 1 implementation plan.
+28. Expected file changes.
+29. Dependencies and justification.
+30. Acceptance criteria.
+31. Decisions requiring my approval.
+
+Clearly distinguish verified source features from proposed functionality.
+
+Stop after the audit and request approval.
+
+Do not implement M1 Phase 1 yet.
