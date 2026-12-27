@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState, type FormEvent } from 'react';
-import { Link } from 'react-router-dom';
+import { Link, useLocation } from 'react-router-dom';
 import {
   Flag,
   Loader2,
@@ -45,6 +45,7 @@ function formatDate(ts: { toDate?: () => Date } | null | undefined): string {
 export function GameReviewsSection({ gameId, gameTitle }: GameReviewsSectionProps) {
   const { user, profile, authReady } = useAuth();
   const { showToast } = useToast();
+  const location = useLocation();
   const uid = user?.uid ?? null;
 
   const [reviews, setReviews] = useState<GameReviewRecord[]>([]);
@@ -287,7 +288,7 @@ export function GameReviewsSection({ gameId, gameTitle }: GameReviewsSectionProp
                 other players discover what stands out.
               </p>
               <Link
-                to={`/login?redirect=${encodeURIComponent(window.location.pathname)}`}
+                to={`/login?redirect=${encodeURIComponent(`${location.pathname}${location.search}`)}`}
                 className="btn-gradient rounded-full px-5 py-2.5 text-sm font-semibold"
               >
                 Sign In to Review
