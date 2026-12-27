@@ -4,6 +4,7 @@ import {
   useContext,
   useEffect,
   useMemo,
+  useRef,
   useState,
   type ReactNode,
 } from 'react';
@@ -20,6 +21,7 @@ import {
   writeBatch,
 } from 'firebase/firestore';
 import { auth, db, googleProvider } from '../../lib/firebase/app';
+import { extractFirebaseAuthCode, mapFirebaseAuthError } from '../../lib/firebase/authErrors';
 import { testConnection } from '../../lib/firebase/connection';
 import { handleFirestoreError, OperationType } from '../../lib/firebase/errors';
 import {
@@ -51,33 +53,18 @@ interface AuthContextValue {
 
 const AuthContext = createContext<AuthContextValue | null>(null);
 
-function extractFriendlyAuthError(error: unknown): string {
-  const raw = error instanceof Error ? error.message : String(error);
-  if (raw.includes('auth/popup-closed-by-user')) {
-    return 'Sign-in was canceled before completion.';
+function logAuthDiagnostic(context: string, error: unknown): void {
+  const code = extractFirebaseAuthCode(error);
+  if (code === 'auth/popup-closed-by-user' || code === 'auth/cancelled-popup-request') {
+    return;
   }
-  if (raw.includes('auth/popup-blocked')) {
-    return 'The sign-in popup was blocked by your browser. Please allow popups and try again.';
-  }
-  if (raw.includes('auth/unauthorized-domain')) {
-    return 'This preview domain is not yet authorized in Firebase Authentication.';
-  }
-  if (raw.includes('auth/network-request-failed')) {
-    return 'Network error while contacting Firebase Authentication. Check your connection and retry.';
-  }
-  try {
-    const parsed = JSON.parse(raw) as { error?: string };
-    if (parsed && typeof parsed.error === 'string') {
-      return parsed.error;
-    }
-  } catch {
-    // Keep original message.
-  }
-  return raw || 'Unable to complete authentication.';
+  console.error(`[Auth:${context}]`, code ?? 'unknown-error');
 }
 
 export function AuthProvider({ children }: { children: ReactNode }) {
   const { preference } = useTheme();
+  const preferenceRef = useRef(preference);
+  preferenceRef.current = preference;
   const [user, setUser] = useState<User | null>(null);
   const [profile, setProfile] = useState<UserPrivateProfile | null>(null);
   const [staffRole, setStaffRole] = useState<StaffRoleName | null>(null);
@@ -123,7 +110,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
           email: firebaseUser.email,
           displayName,
           photoUrl: safePhotoUrl,
-          themePreference: preference,
+          themePreference: preferenceRef.current,
           personalizationOptIn: false,
           locale: navigator.language?.slice(0, 20) || null,
         });
@@ -178,7 +165,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         handleFirestoreError(error, OperationType.GET, staffPath);
       }
     },
-    [preference],
+    [],
   );
 
   useEffect(() => {
@@ -196,7 +183,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       try {
         await syncUserDocuments(nextUser);
       } catch (error) {
-        setAuthError(extractFriendlyAuthError(error));
+        logAuthDiagnostic('syncUserDocuments', error);
+        setAuthError(mapFirebaseAuthError(error));
       } finally {
         setAuthReady(true);
       }
@@ -211,7 +199,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     try {
       await signInWithPopup(auth, googleProvider);
     } catch (error) {
-      setAuthError(extractFriendlyAuthError(error));
+      logAuthDiagnostic('signInWithGoogle', error);
+      setAuthError(mapFirebaseAuthError(error));
       throw error;
     } finally {
       setAuthBusy(false);
@@ -224,7 +213,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     try {
       await firebaseSignOut(auth);
     } catch (error) {
-      setAuthError(extractFriendlyAuthError(error));
+      logAuthDiagnostic('signOut', error);
+      setAuthError(mapFirebaseAuthError(error));
       throw error;
     } finally {
       setAuthBusy(false);

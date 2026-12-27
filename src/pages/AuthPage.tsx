@@ -1,5 +1,5 @@
-import { useMemo } from 'react';
-import { Link, Navigate, useNavigate, useSearchParams } from 'react-router-dom';
+import { useEffect, useMemo, useRef } from 'react';
+import { Link, Navigate, useSearchParams } from 'react-router-dom';
 import { AlertCircle, CheckCircle2, Gamepad2, Loader2, LogIn, ShieldCheck } from 'lucide-react';
 import { useAuth } from '../app/providers/AuthProvider';
 import { useToast } from '../app/providers/ToastProvider';
@@ -18,13 +18,20 @@ function getSafeRedirect(raw: string | null): string {
 export function AuthPage({ mode }: AuthPageProps) {
   const { user, authReady, authBusy, authError, signInWithGoogle, clearAuthError } = useAuth();
   const { showToast } = useToast();
-  const navigate = useNavigate();
   const [searchParams] = useSearchParams();
+  const pendingSignInToastRef = useRef(false);
 
   const redirectTo = useMemo(
     () => getSafeRedirect(searchParams.get('redirect')),
     [searchParams],
   );
+
+  useEffect(() => {
+    if (authReady && user && pendingSignInToastRef.current) {
+      pendingSignInToastRef.current = false;
+      showToast('Signed in to Slayer Arcade.', 'success');
+    }
+  }, [authReady, showToast, user]);
 
   if (authReady && user) {
     return <Navigate to={redirectTo} replace />;
@@ -34,11 +41,11 @@ export function AuthPage({ mode }: AuthPageProps) {
 
   const handleGoogleSignIn = async () => {
     clearAuthError();
+    pendingSignInToastRef.current = true;
     try {
       await signInWithGoogle();
-      showToast('Signed in to Slayer Arcade.', 'success');
-      navigate(redirectTo, { replace: true });
     } catch {
+      pendingSignInToastRef.current = false;
       // Friendly error state is rendered inline via authError.
     }
   };
