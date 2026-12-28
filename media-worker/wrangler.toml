@@ -1,0 +1,21 @@
+name = "slayer-arcade-media-worker"
+main = "src/index.ts"
+compatibility_date = "2026-12-01"
+
+# Zero-budget fail-safe defaults:
+# - No secrets committed here (set via `wrangler secret put` in M11.3+ after approval).
+# - UPLOADS_ENABLED defaults to "false" so fresh/misconfigured deploys fail closed.
+[vars]
+FIREBASE_PROJECT_ID = "slayer-studio-arcade"
+ALLOWED_ORIGINS = "https://demon78-png.github.io"
+UPLOADS_ENABLED = "false"
+MAX_GLOBAL_DAILY_UPLOADS = "100"
+MAX_USER_DAILY_UPLOADS = "10"
+MAX_GLOBAL_DAILY_DELETES = "150"
+MAX_USER_DAILY_DELETES = "20"
+
+# Bind a Cloudflare D1 Free database after explicit approval in a later step:
+# [[d1_databases]]
+# binding = "MEDIA_DB"
+# database_name = "slayer-arcade-media-guard"
+# database_id = "<replace-after-wrangler-d1-create>"

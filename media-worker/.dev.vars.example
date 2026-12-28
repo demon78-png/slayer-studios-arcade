@@ -1,0 +1,7 @@
+# Copy to .dev.vars for local Wrangler testing ONLY. Never commit real secrets.
+CLOUDINARY_CLOUD_NAME=
+CLOUDINARY_API_KEY=
+CLOUDINARY_API_SECRET=
+UPLOADS_ENABLED=true
+ALLOWED_ORIGINS=http://localhost:3000
+FIREBASE_PROJECT_ID=slayer-studio-arcade
