@@ -5,6 +5,8 @@ const FIREBASE_JWK_URL =
   'https://www.googleapis.com/service_accounts/v1/jwk/securetoken@system.gserviceaccount.com';
 const BOOTSTRAPPED_OWNER_EMAIL = 'danny2010qwert@gmail.com';
 const CLOCK_SKEW_SECONDS = 60;
+export const JWK_REFRESH_COOLDOWN_MS = 30_000;
+const MAX_UNKNOWN_KID_ENTRIES = 128;
 
 interface JwkKey extends JsonWebKey {
   kid?: string;
@@ -16,6 +18,27 @@ interface JwkCache {
 }
 
 let cachedJwks: JwkCache | null = null;
+let lastRefreshAttemptMs = 0;
+const unknownKids = new Map<string, number>();
+
+export function resetJwkCacheForTesting(): void {
+  cachedJwks = null;
+  lastRefreshAttemptMs = 0;
+  unknownKids.clear();
+}
+
+function rememberUnknownKid(kid: string, expiresAtMs: number): void {
+  if (unknownKids.has(kid)) {
+    unknownKids.delete(kid);
+  }
+  if (unknownKids.size >= MAX_UNKNOWN_KID_ENTRIES) {
+    const oldest = unknownKids.keys().next().value;
+    if (oldest !== undefined) {
+      unknownKids.delete(oldest);
+    }
+  }
+  unknownKids.set(kid, expiresAtMs);
+}
 
 function base64UrlToUint8Array(input: string): Uint8Array<ArrayBuffer> {
   const normalized = input.replace(/-/g, '+').replace(/_/g, '/');
@@ -43,29 +66,64 @@ function parseMaxAgeMs(cacheControl: string | null): number {
   return Math.min(seconds, 6 * 3600) * 1000;
 }
 
-async function defaultGetFirebaseJwk(kid: string, fetchImpl: typeof fetch = fetch): Promise<JwkKey | null> {
-  const now = Date.now();
-  if (cachedJwks && cachedJwks.expiresAtMs > now) {
+async function defaultGetFirebaseJwk(
+  kid: string,
+  fetchImpl: typeof fetch = fetch,
+  nowMs: number = Date.now(),
+): Promise<JwkKey | null> {
+  if (cachedJwks && cachedJwks.expiresAtMs > nowMs) {
     const hit = cachedJwks.keys.get(kid);
     if (hit) return hit;
   }
 
-  const response = await fetchImpl(FIREBASE_JWK_URL);
-  if (!response.ok) {
+  const negExpiry = unknownKids.get(kid);
+  if (negExpiry !== undefined) {
+    if (negExpiry > nowMs) {
+      return null;
+    }
+    unknownKids.delete(kid);
+  }
+
+  if (
+    lastRefreshAttemptMs > 0 &&
+    nowMs >= lastRefreshAttemptMs &&
+    nowMs - lastRefreshAttemptMs < JWK_REFRESH_COOLDOWN_MS
+  ) {
+    rememberUnknownKid(kid, lastRefreshAttemptMs + JWK_REFRESH_COOLDOWN_MS);
     return null;
   }
+
+  lastRefreshAttemptMs = nowMs;
+
+  let response: Response;
+  try {
+    response = await fetchImpl(FIREBASE_JWK_URL);
+  } catch {
+    rememberUnknownKid(kid, nowMs + JWK_REFRESH_COOLDOWN_MS);
+    return null;
+  }
+  if (!response.ok) {
+    rememberUnknownKid(kid, nowMs + JWK_REFRESH_COOLDOWN_MS);
+    return null;
+  }
+
   const body = (await response.json()) as { keys?: JwkKey[] };
   const map = new Map<string, JwkKey>();
   for (const key of body.keys ?? []) {
     if (key.kid) {
       map.set(key.kid, key);
+      unknownKids.delete(key.kid);
     }
   }
   cachedJwks = {
     keys: map,
-    expiresAtMs: now + parseMaxAgeMs(response.headers.get('cache-control')),
+    expiresAtMs: nowMs + parseMaxAgeMs(response.headers.get('cache-control')),
   };
-  return map.get(kid) ?? null;
+  const found = map.get(kid) ?? null;
+  if (!found) {
+    rememberUnknownKid(kid, nowMs + JWK_REFRESH_COOLDOWN_MS);
+  }
+  return found;
 }
 
 export type VerifyTokenResult =
@@ -114,8 +172,9 @@ export async function verifyFirebaseIdToken(options: {
     return { ok: false, status: 401, error: 'Unsupported token algorithm or key ID.' };
   }
 
+  const nowMsForJwk = options.nowSeconds !== undefined ? options.nowSeconds * 1000 : Date.now();
   const getJwk =
-    options.getJwk ?? ((kid: string) => defaultGetFirebaseJwk(kid, options.fetchImpl));
+    options.getJwk ?? ((kid: string) => defaultGetFirebaseJwk(kid, options.fetchImpl, nowMsForJwk));
   const jwk = await getJwk(header.kid);
   if (!jwk) {
     return { ok: false, status: 401, error: 'Unknown signing key.' };

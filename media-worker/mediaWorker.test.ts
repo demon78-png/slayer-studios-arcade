@@ -7,7 +7,8 @@ import {
   isOwnedPublicId,
   MAX_IMAGE_BYTES,
 } from './src/cloudinary';
-import { handleMediaRequest, parseAllowedOrigins } from './src/router';
+import { JWK_REFRESH_COOLDOWN_MS, resetJwkCacheForTesting } from './src/firebaseAuth';
+import { handleMediaRequest, MAX_REQUEST_BODY_BYTES, parseAllowedOrigins } from './src/router';
 import type { D1DatabaseLike, D1PreparedStatementLike, MediaWorkerEnv } from './src/types';
 import { CLOUDINARY_PUBLIC_ID_PATTERN as APP_PUBLIC_ID_PATTERN } from '../src/lib/firebase/validation';
 
@@ -39,6 +40,18 @@ class InMemoryD1Mock implements D1DatabaseLike {
         return makeStmt(values);
       },
       async first<T>() {
+        if (query.includes('FROM upload_nonces')) {
+          const [publicId, ownerUid] = bound as [string, string];
+          const row = db.nonces.get(publicId);
+          if (!row || row.owner_uid !== ownerUid) {
+            return null;
+          }
+          return {
+            purpose: row.purpose,
+            expires_at: row.expires_at,
+            consumed_at: row.consumed_at,
+          } as T;
+        }
         return null as T | null;
       },
       async run() {
@@ -51,6 +64,16 @@ class InMemoryD1Mock implements D1DatabaseLike {
           }
           if (existing.count < limit) {
             existing.count += 1;
+            existing.updated_at = now;
+            return { success: true, meta: { changes: 1 } };
+          }
+          return { success: true, meta: { changes: 0 } };
+        }
+        if (query.includes('UPDATE upload_quotas')) {
+          const [bucketKey, now] = bound as [string, number];
+          const existing = db.quotas.get(bucketKey);
+          if (existing && existing.count > 0) {
+            existing.count -= 1;
             existing.updated_at = now;
             return { success: true, meta: { changes: 1 } };
           }
@@ -70,6 +93,15 @@ class InMemoryD1Mock implements D1DatabaseLike {
             consumed_at: null,
           });
           return { success: true, meta: { changes: 1 } };
+        }
+        if (query.includes('SET consumed_at = NULL')) {
+          const [publicId, ownerUid, claimedAt] = bound as [string, string, number];
+          const row = db.nonces.get(publicId);
+          if (row && row.owner_uid === ownerUid && row.consumed_at === claimedAt) {
+            row.consumed_at = null;
+            return { success: true, meta: { changes: 1 } };
+          }
+          return { success: true, meta: { changes: 0 } };
         }
         if (query.includes('UPDATE upload_nonces')) {
           const [now, publicId, ownerUid] = bound as [number, string, string];
@@ -117,8 +149,12 @@ beforeAll(async () => {
   publicJwk = (await crypto.subtle.exportKey('jwk', pair.publicKey)) as JsonWebKey;
 });
 
-async function makeJwt(overrides: Record<string, unknown> = {}, tamper = false): Promise<string> {
-  const header = base64Url(JSON.stringify({ alg: 'RS256', kid: 'test-kid-1', typ: 'JWT' }));
+async function makeJwt(
+  overrides: Record<string, unknown> = {},
+  tamper = false,
+  kid = 'test-kid-1',
+): Promise<string> {
+  const header = base64Url(JSON.stringify({ alg: 'RS256', kid, typ: 'JWT' }));
   const payloadObj = {
     iss: `https://securetoken.google.com/${PROJECT_ID}`,
     aud: PROJECT_ID,
@@ -510,5 +546,278 @@ describe('M11.2 Media Worker — Security & Zero-Budget Guardrails', () => {
     expect(
       (await handleMediaRequest(makeRequest('/media/delete', { publicId: 'slayer-arcade/avatars/u1/abc' }, { token: u1 }), env, deps)).status,
     ).toBe(200);
+  });
+
+  it('rejects oversized request bodies by Content-Length and streaming size with 413', async () => {
+    const env = makeEnv();
+    const deps = { getJwk: async () => publicJwk, nowMs: () => TEST_NOW_MS };
+    const token = await makeJwt({ sub: 'u_big_body' });
+    const hugePayload = JSON.stringify({
+      purpose: 'avatar',
+      contentType: 'image/webp',
+      byteSize: 100,
+      pad: 'x'.repeat(MAX_REQUEST_BODY_BYTES + 256),
+    });
+
+    const withHeader = new Request('https://media-worker.example/media/sign-upload', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'Origin': ALLOWED_ORIGIN,
+        'Authorization': `Bearer ${token}`,
+        'Content-Length': String(hugePayload.length),
+      },
+      body: hugePayload,
+    });
+    expect((await handleMediaRequest(withHeader, env, deps)).status).toBe(413);
+
+    // Streaming body without Content-Length header
+    const chunkedStream = new ReadableStream<Uint8Array>({
+      start(controller) {
+        const bytes = new TextEncoder().encode(hugePayload);
+        controller.enqueue(bytes.slice(0, 2048));
+        controller.enqueue(bytes.slice(2048));
+        controller.close();
+      },
+    });
+    const withoutHeader = new Request('https://media-worker.example/media/sign-upload', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'Origin': ALLOWED_ORIGIN,
+        'Authorization': `Bearer ${token}`,
+      },
+      body: chunkedStream,
+      // @ts-expect-error Node fetch requires duplex for streaming Request bodies.
+      duplex: 'half',
+    });
+    expect((await handleMediaRequest(withoutHeader, env, deps)).status).toBe(413);
+  });
+
+  it('throttles unknown-kid JWK floods while allowing legitimate key rotation after cooldown', async () => {
+    resetJwkCacheForTesting();
+    let jwkFetchCount = 0;
+    let activeKid = 'test-kid-1';
+
+    const mockFetch: typeof fetch = async (input) => {
+      if (String(input).includes('googleapis.com/service_accounts/v1/jwk')) {
+        jwkFetchCount += 1;
+        return new Response(
+          JSON.stringify({ keys: [{ ...publicJwk, kid: activeKid }] }),
+          { status: 200, headers: { 'Cache-Control': 'max-age=3600' } },
+        );
+      }
+      return new Response('{}', { status: 404 });
+    };
+
+    const env = makeEnv();
+    let nowMs = TEST_NOW_MS;
+    const deps = { fetchImpl: mockFetch, nowMs: () => nowMs };
+
+    // Initial valid request fetches JWK once
+    const valid1 = await makeJwt({ sub: 'u_jwk' }, false, 'test-kid-1');
+    expect(
+      (await handleMediaRequest(makeRequest('/media/sign-upload', { purpose: 'avatar', contentType: 'image/webp', byteSize: 512 }, { token: valid1 }), env, deps)).status,
+    ).toBe(200);
+    expect(jwkFetchCount).toBe(1);
+
+    // Flood 150 distinct unknown kids inside cooldown window -> 0 additional JWK fetches
+    nowMs = TEST_NOW_MS + 5_000;
+    for (let i = 0; i < 150; i++) {
+      const badKidToken = await makeJwt({ sub: 'u_jwk' }, false, `attacker-kid-${i}`);
+      const res = await handleMediaRequest(
+        makeRequest('/media/sign-upload', { purpose: 'avatar', contentType: 'image/webp', byteSize: 512 }, { token: badKidToken }),
+        env,
+        deps,
+      );
+      expect(res.status).toBe(401);
+    }
+    expect(jwkFetchCount).toBe(1);
+
+    // Legitimate rotation to test-kid-2 succeeds once cooldown elapses
+    activeKid = 'test-kid-2';
+    nowMs = TEST_NOW_MS + JWK_REFRESH_COOLDOWN_MS + 1_000;
+    const rotated = await makeJwt({ sub: 'u_jwk' }, false, 'test-kid-2');
+    expect(
+      (await handleMediaRequest(makeRequest('/media/sign-upload', { purpose: 'avatar', contentType: 'image/webp', byteSize: 512 }, { token: rotated }), env, deps)).status,
+    ).toBe(200);
+    expect(jwkFetchCount).toBe(2);
+    resetJwkCacheForTesting();
+  });
+
+  it('releases user quota when global quota rejects /media/sign-upload or /media/delete', async () => {
+    const db = new InMemoryD1Mock();
+    const env = makeEnv({
+      MEDIA_DB: db,
+      MAX_USER_DAILY_UPLOADS: '5',
+      MAX_GLOBAL_DAILY_UPLOADS: '1',
+      MAX_USER_DAILY_DELETES: '5',
+      MAX_GLOBAL_DAILY_DELETES: '1',
+    });
+    const mockFetch: typeof fetch = async (input) => {
+      if (String(input).includes('/image/destroy')) {
+        return new Response(JSON.stringify({ result: 'ok' }), { status: 200 });
+      }
+      return new Response('{}', { status: 404 });
+    };
+    const deps = { getJwk: async () => publicJwk, nowMs: () => TEST_NOW_MS, fetchImpl: mockFetch };
+    const u1 = await makeJwt({ sub: 'u1' });
+    const u2 = await makeJwt({ sub: 'u2' });
+
+    // u1 takes the single global upload slot
+    expect(
+      (await handleMediaRequest(makeRequest('/media/sign-upload', { purpose: 'avatar', contentType: 'image/webp', byteSize: 200 }, { token: u1 }), env, deps)).status,
+    ).toBe(200);
+
+    // u2 hits global upload cap -> 429, and u2's personal quota count must be rolled back to 0
+    expect(
+      (await handleMediaRequest(makeRequest('/media/sign-upload', { purpose: 'avatar', contentType: 'image/webp', byteSize: 200 }, { token: u2 }), env, deps)).status,
+    ).toBe(429);
+    const dayKey = new Date(TEST_NOW_MS).toISOString().slice(0, 10);
+    expect(db.quotas.get(`upload:user:u2:${dayKey}`)?.count).toBe(0);
+
+    // Same rollback guarantee for /media/delete
+    expect(
+      (await handleMediaRequest(makeRequest('/media/delete', { publicId: 'slayer-arcade/avatars/u1/a' }, { token: u1 }), env, deps)).status,
+    ).toBe(200);
+    expect(
+      (await handleMediaRequest(makeRequest('/media/delete', { publicId: 'slayer-arcade/avatars/u2/b' }, { token: u2 }), env, deps)).status,
+    ).toBe(429);
+    expect(db.quotas.get(`delete:user:u2:${dayKey}`)?.count).toBe(0);
+  });
+
+  it('allows retries after transient Cloudinary failures while keeping permanent errors non-retryable', async () => {
+    const env = makeEnv();
+    const u1 = await makeJwt({ sub: 'u_retry' });
+    let attempt = 0;
+
+    const mockFetch: typeof fetch = async () => {
+      attempt += 1;
+      if (attempt === 1) throw new Error('Simulated network timeout');
+      if (attempt === 2) return new Response('unavailable', { status: 503 });
+      if (attempt === 3) return new Response('rate limited', { status: 429 });
+      return new Response(
+        JSON.stringify({
+          bytes: 8000,
+          format: 'webp',
+          secure_url: 'https://res.cloudinary.com/test-cloud/image/upload/v1/ok.webp',
+        }),
+        { status: 200 },
+      );
+    };
+    const deps = { getJwk: async () => publicJwk, nowMs: () => TEST_NOW_MS, fetchImpl: mockFetch };
+
+    const signRes = await handleMediaRequest(
+      makeRequest('/media/sign-upload', { purpose: 'avatar', contentType: 'image/webp', byteSize: 8000 }, { token: u1 }),
+      env,
+      deps,
+    );
+    const { publicId } = (await signRes.json()) as { publicId: string };
+
+    // Three transient failures return 503 and release the nonce for retry
+    expect((await handleMediaRequest(makeRequest('/media/verify-upload', { publicId }, { token: u1 }), env, deps)).status).toBe(503);
+    expect((await handleMediaRequest(makeRequest('/media/verify-upload', { publicId }, { token: u1 }), env, deps)).status).toBe(503);
+    expect((await handleMediaRequest(makeRequest('/media/verify-upload', { publicId }, { token: u1 }), env, deps)).status).toBe(503);
+
+    // Fourth attempt succeeds and consumes the nonce permanently
+    expect((await handleMediaRequest(makeRequest('/media/verify-upload', { publicId }, { token: u1 }), env, deps)).status).toBe(200);
+    expect((await handleMediaRequest(makeRequest('/media/verify-upload', { publicId }, { token: u1 }), env, deps)).status).toBe(409);
+
+    // Permanent 404 returns 422 and leaves the nonce consumed
+    const permanentFetch: typeof fetch = async () => new Response('not found', { status: 404 });
+    const signRes2 = await handleMediaRequest(
+      makeRequest('/media/sign-upload', { purpose: 'avatar', contentType: 'image/webp', byteSize: 8000 }, { token: u1 }),
+      env,
+      { getJwk: async () => publicJwk, nowMs: () => TEST_NOW_MS, fetchImpl: permanentFetch },
+    );
+    const { publicId: missingId } = (await signRes2.json()) as { publicId: string };
+    expect(
+      (await handleMediaRequest(makeRequest('/media/verify-upload', { publicId: missingId }, { token: u1 }), env, { getJwk: async () => publicJwk, nowMs: () => TEST_NOW_MS, fetchImpl: permanentFetch })).status,
+    ).toBe(422);
+    expect(
+      (await handleMediaRequest(makeRequest('/media/verify-upload', { publicId: missingId }, { token: u1 }), env, { getJwk: async () => publicJwk, nowMs: () => TEST_NOW_MS, fetchImpl: permanentFetch })).status,
+    ).toBe(409);
+  });
+
+  it('allows only one request to win concurrent /media/verify-upload submissions', async () => {
+    const env = makeEnv();
+    const u1 = await makeJwt({ sub: 'u_race' });
+    let cloudinaryCalls = 0;
+
+    const mockFetch: typeof fetch = async () => {
+      cloudinaryCalls += 1;
+      await new Promise((resolve) => setTimeout(resolve, 10));
+      return new Response(
+        JSON.stringify({
+          bytes: 5000,
+          format: 'png',
+          secure_url: 'https://res.cloudinary.com/test-cloud/image/upload/v1/race.png',
+        }),
+        { status: 200 },
+      );
+    };
+    const deps = { getJwk: async () => publicJwk, nowMs: () => TEST_NOW_MS, fetchImpl: mockFetch };
+
+    const signRes = await handleMediaRequest(
+      makeRequest('/media/sign-upload', { purpose: 'avatar', contentType: 'image/png', byteSize: 5000 }, { token: u1 }),
+      env,
+      deps,
+    );
+    const { publicId } = (await signRes.json()) as { publicId: string };
+
+    const results = await Promise.all(
+      Array.from({ length: 5 }, () =>
+        handleMediaRequest(makeRequest('/media/verify-upload', { publicId }, { token: u1 }), env, deps),
+      ),
+    );
+    const statuses = results.map((r) => r.status).sort();
+    expect(statuses).toEqual([200, 409, 409, 409, 409]);
+    expect(cloudinaryCalls).toBe(1);
+  });
+
+  it('rejects /media/verify-upload if admin role is revoked after signing', async () => {
+    const db = new InMemoryD1Mock();
+    const env = makeEnv({ MEDIA_DB: db });
+    const staffToken = await makeJwt({ sub: 'staff_demoted', email: 'staff@example.com' });
+    let isCurrentlyAdmin = true;
+    let cloudinaryVerifyCalled = false;
+
+    const mockFetch: typeof fetch = async (input) => {
+      const u = String(input);
+      if (u.includes('/staffRoles/staff_demoted')) {
+        return isCurrentlyAdmin
+          ? new Response(JSON.stringify({ fields: { role: { stringValue: 'admin' } } }), { status: 200 })
+          : new Response('{}', { status: 404 });
+      }
+      cloudinaryVerifyCalled = true;
+      return new Response(
+        JSON.stringify({
+          bytes: 5000,
+          format: 'webp',
+          secure_url: 'https://res.cloudinary.com/test-cloud/image/upload/v1/banner.webp',
+        }),
+        { status: 200 },
+      );
+    };
+    const deps = { getJwk: async () => publicJwk, nowMs: () => TEST_NOW_MS, fetchImpl: mockFetch };
+
+    const signRes = await handleMediaRequest(
+      makeRequest('/media/sign-upload', { purpose: 'banner', contentType: 'image/webp', byteSize: 5000 }, { token: staffToken }),
+      env,
+      deps,
+    );
+    expect(signRes.status).toBe(200);
+    const { publicId } = (await signRes.json()) as { publicId: string };
+
+    // Demote admin before verify-upload
+    isCurrentlyAdmin = false;
+    const verifyRes = await handleMediaRequest(
+      makeRequest('/media/verify-upload', { publicId }, { token: staffToken }),
+      env,
+      deps,
+    );
+    expect(verifyRes.status).toBe(403);
+    expect(cloudinaryVerifyCalled).toBe(false);
+    expect(db.audits.some((a) => a.outcome === 'denied' && a.public_id === publicId)).toBe(true);
   });
 });

@@ -15,8 +15,11 @@ import { checkIsAdmin, verifyFirebaseIdToken } from './firebaseAuth';
 import {
   consumeDailyQuota,
   consumeUploadNonce,
+  getUploadNonce,
   parsePositiveInt,
   recordMediaAudit,
+  releaseDailyQuota,
+  releaseUploadNonceClaim,
   reserveUploadNonce,
   utcDayKey,
 } from './rateLimit';
@@ -36,6 +39,7 @@ const ADMIN_PURPOSES: ReadonlySet<MediaPurpose> = new Set<MediaPurpose>([
 ]);
 
 const LOCAL_DEV_HOSTS = new Set(['localhost', '127.0.0.1']);
+export const MAX_REQUEST_BODY_BYTES = 4096;
 
 export interface RouterDeps {
   fetchImpl?: typeof fetch;
@@ -111,6 +115,69 @@ function hasCloudinaryConfig(env: MediaWorkerEnv): boolean {
   );
 }
 
+function isTransientCloudinaryReason(reason: string): boolean {
+  return (
+    reason === 'network_error' ||
+    reason === 'cloudinary_408' ||
+    reason === 'cloudinary_429' ||
+    /^cloudinary_5\d\d$/.test(reason)
+  );
+}
+
+async function readBoundedJsonBody(
+  request: Request,
+  maxBytes: number,
+): Promise<{ ok: true; value: unknown } | { ok: false; status: 400 | 413; error: string }> {
+  const contentLengthHeader = request.headers.get('Content-Length');
+  if (contentLengthHeader !== null) {
+    const parsedLength = Number.parseInt(contentLengthHeader, 10);
+    if (Number.isFinite(parsedLength) && parsedLength > maxBytes) {
+      return { ok: false, status: 413, error: 'Request body is too large.' };
+    }
+  }
+
+  let rawBytes: Uint8Array;
+  if (request.body) {
+    const reader = request.body.getReader();
+    const chunks: Uint8Array[] = [];
+    let total = 0;
+    try {
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        if (!value) continue;
+        total += value.byteLength;
+        if (total > maxBytes) {
+          await reader.cancel();
+          return { ok: false, status: 413, error: 'Request body is too large.' };
+        }
+        chunks.push(value);
+      }
+    } catch {
+      return { ok: false, status: 400, error: 'Could not read request body.' };
+    }
+    rawBytes = new Uint8Array(total);
+    let offset = 0;
+    for (const chunk of chunks) {
+      rawBytes.set(chunk, offset);
+      offset += chunk.byteLength;
+    }
+  } else {
+    const buffer = await request.arrayBuffer();
+    if (buffer.byteLength > maxBytes) {
+      return { ok: false, status: 413, error: 'Request body is too large.' };
+    }
+    rawBytes = new Uint8Array(buffer);
+  }
+
+  try {
+    const text = new TextDecoder().decode(rawBytes);
+    return { ok: true, value: JSON.parse(text) as unknown };
+  } catch {
+    return { ok: false, status: 400, error: 'Invalid JSON body.' };
+  }
+}
+
 export async function handleMediaRequest(
   request: Request,
   env: MediaWorkerEnv,
@@ -180,12 +247,11 @@ export async function handleMediaRequest(
   }
   const user = authResult.user;
 
-  let body: unknown;
-  try {
-    body = await request.json();
-  } catch {
-    return jsonResponse({ error: 'Invalid JSON body.' }, 400, matchedOrigin);
+  const parsedBody = await readBoundedJsonBody(request, MAX_REQUEST_BODY_BYTES);
+  if (!parsedBody.ok) {
+    return jsonResponse({ error: parsedBody.error }, parsedBody.status, matchedOrigin);
   }
+  const body = parsedBody.value;
   if (!isPlainObject(body)) {
     return jsonResponse({ error: 'Request body must be a JSON object.' }, 400, matchedOrigin);
   }
@@ -242,9 +308,10 @@ export async function handleMediaRequest(
     const userLimit = parsePositiveInt(env.MAX_USER_DAILY_UPLOADS, 10);
     const globalLimit = parsePositiveInt(env.MAX_GLOBAL_DAILY_UPLOADS, 100);
 
+    const userBucketKey = `upload:user:${user.uid}:${day}`;
     const userOk = await consumeDailyQuota({
       db: env.MEDIA_DB,
-      bucketKey: `upload:user:${user.uid}:${day}`,
+      bucketKey: userBucketKey,
       dayUtc: day,
       limit: userLimit,
       nowMs,
@@ -265,6 +332,11 @@ export async function handleMediaRequest(
       nowMs,
     });
     if (!globalOk) {
+      await releaseDailyQuota({
+        db: env.MEDIA_DB,
+        bucketKey: userBucketKey,
+        nowMs,
+      });
       return jsonResponse(
         { error: 'Global free-tier daily upload cap reached. Existing images are unaffected.' },
         429,
@@ -314,6 +386,40 @@ export async function handleMediaRequest(
       return jsonResponse({ error: 'Invalid publicId.' }, 400, matchedOrigin);
     }
 
+    const nonceRecord = await getUploadNonce({
+      db: env.MEDIA_DB,
+      publicId,
+      ownerUid: user.uid,
+    });
+    if (!nonceRecord || nonceRecord.consumed_at !== null || nonceRecord.expires_at < nowMs) {
+      return jsonResponse(
+        { error: 'Upload token is invalid, expired, already used, or owned by another user.' },
+        409,
+        matchedOrigin,
+      );
+    }
+
+    if (ADMIN_PURPOSES.has(nonceRecord.purpose)) {
+      const stillAdmin = await checkIsAdmin(user, env.FIREBASE_PROJECT_ID, deps.fetchImpl);
+      if (!stillAdmin) {
+        await recordMediaAudit({
+          db: env.MEDIA_DB,
+          actorUid: user.uid,
+          action: 'reject_upload',
+          purpose: nonceRecord.purpose,
+          publicId,
+          outcome: 'denied',
+          detail: 'admin_permission_revoked_before_verify',
+          nowMs,
+        });
+        return jsonResponse(
+          { error: 'Admin permission required to verify this media asset.' },
+          403,
+          matchedOrigin,
+        );
+      }
+    }
+
     const consumed = await consumeUploadNonce({
       db: env.MEDIA_DB,
       publicId,
@@ -328,14 +434,52 @@ export async function handleMediaRequest(
       );
     }
 
-    const info = await fetchCloudinaryAssetInfo({
-      cloudName: env.CLOUDINARY_CLOUD_NAME,
-      apiKey: env.CLOUDINARY_API_KEY,
-      apiSecret: env.CLOUDINARY_API_SECRET,
-      publicId,
-      fetchImpl: deps.fetchImpl,
-    });
+    let info: Awaited<ReturnType<typeof fetchCloudinaryAssetInfo>>;
+    try {
+      info = await fetchCloudinaryAssetInfo({
+        cloudName: env.CLOUDINARY_CLOUD_NAME,
+        apiKey: env.CLOUDINARY_API_KEY,
+        apiSecret: env.CLOUDINARY_API_SECRET,
+        publicId,
+        fetchImpl: deps.fetchImpl,
+      });
+    } catch {
+      info = { ok: false, reason: 'network_error' };
+    }
     if (!info.ok) {
+      if (isTransientCloudinaryReason(info.reason)) {
+        await releaseUploadNonceClaim({
+          db: env.MEDIA_DB,
+          publicId,
+          ownerUid: user.uid,
+          claimedAt: nowMs,
+        });
+        await recordMediaAudit({
+          db: env.MEDIA_DB,
+          actorUid: user.uid,
+          action: 'verify_upload',
+          purpose: nonceRecord.purpose,
+          publicId,
+          outcome: 'error',
+          detail: `transient:${info.reason}`,
+          nowMs,
+        });
+        return jsonResponse(
+          { error: 'Temporary media verification error. Please retry.' },
+          503,
+          matchedOrigin,
+        );
+      }
+      await recordMediaAudit({
+        db: env.MEDIA_DB,
+        actorUid: user.uid,
+        action: 'verify_upload',
+        purpose: nonceRecord.purpose,
+        publicId,
+        outcome: 'error',
+        detail: info.reason,
+        nowMs,
+      });
       return jsonResponse({ error: 'Could not verify uploaded asset.' }, 422, matchedOrigin);
     }
 
@@ -417,23 +561,34 @@ export async function handleMediaRequest(
     );
   }
 
+  const userDeleteBucketKey = `delete:user:${user.uid}:${day}`;
   const userDeleteOk = await consumeDailyQuota({
     db: env.MEDIA_DB,
-    bucketKey: `delete:user:${user.uid}:${day}`,
+    bucketKey: userDeleteBucketKey,
     dayUtc: day,
     limit: parsePositiveInt(env.MAX_USER_DAILY_DELETES, 20),
     nowMs,
   });
-  const globalDeleteOk =
-    userDeleteOk &&
-    (await consumeDailyQuota({
+  if (!userDeleteOk) {
+    return jsonResponse(
+      { error: 'Daily delete limit reached.' },
+      429,
+      matchedOrigin,
+    );
+  }
+  const globalDeleteOk = await consumeDailyQuota({
+    db: env.MEDIA_DB,
+    bucketKey: `delete:global:${day}`,
+    dayUtc: day,
+    limit: parsePositiveInt(env.MAX_GLOBAL_DAILY_DELETES, 150),
+    nowMs,
+  });
+  if (!globalDeleteOk) {
+    await releaseDailyQuota({
       db: env.MEDIA_DB,
-      bucketKey: `delete:global:${day}`,
-      dayUtc: day,
-      limit: parsePositiveInt(env.MAX_GLOBAL_DAILY_DELETES, 150),
+      bucketKey: userDeleteBucketKey,
       nowMs,
-    }));
-  if (!userDeleteOk || !globalDeleteOk) {
+    });
     return jsonResponse(
       { error: 'Daily delete limit reached.' },
       429,

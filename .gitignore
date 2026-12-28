@@ -13,6 +13,18 @@ coverage/
 .env
 .env.local
 .env.*.local
+.dev.vars
+.dev.vars.*
+!.dev.vars.example
+!media-worker/.dev.vars.example
+
+# Local Cloudflare Wrangler / D1 state & keys
+.wrangler/
+*.sqlite
+*.sqlite3
+*.db
+*.pem
+*.key
 
 # OS / Editor files
 .DS_Store

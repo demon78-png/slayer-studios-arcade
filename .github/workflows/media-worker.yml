@@ -1,0 +1,59 @@
+name: Media Worker Checks
+
+on:
+  push:
+    branches: ['main']
+    paths:
+      - 'media-worker/**'
+      - 'src/lib/firebase/validation.ts'
+      - 'package.json'
+      - 'package-lock.json'
+      - '.github/workflows/media-worker.yml'
+  pull_request:
+    branches: ['main']
+    paths:
+      - 'media-worker/**'
+      - 'src/lib/firebase/validation.ts'
+      - 'package.json'
+      - 'package-lock.json'
+      - '.github/workflows/media-worker.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: media-worker-checks-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  media-worker-test-and-typecheck:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v5
+
+      - name: Set up Node.js 24
+        uses: actions/setup-node@v6
+        with:
+          node-version: '24'
+          cache: 'npm'
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Run Media Worker unit & security tests
+        run: npx vitest run media-worker/
+
+      - name: Strict Media Worker TypeScript check
+        run: >
+          npx tsc --ignoreConfig --noEmit --strict --skipLibCheck
+          --noUncheckedIndexedAccess --module ESNext
+          --moduleResolution bundler --target ES2022 --types node
+          media-worker/src/index.ts
+          media-worker/src/router.ts
+          media-worker/src/cloudinary.ts
+          media-worker/src/firebaseAuth.ts
+          media-worker/src/rateLimit.ts
+          media-worker/src/types.ts
+          media-worker/mediaWorker.test.ts
