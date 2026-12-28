@@ -6,18 +6,21 @@ import { z } from 'zod';
 export const ID_PATTERN = /^[a-zA-Z0-9_-]+$/;
 export const SLUG_PATTERN = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
 export const HTTPS_URL_PATTERN = /^https:\/\/[^\s<>"']+$/;
+export const CLOUDINARY_PUBLIC_ID_PATTERN = /^[a-zA-Z0-9_-]+(?:\/[a-zA-Z0-9_-]+)*$/;
 
 export const MAX_ID_LENGTH = 128;
 export const MAX_SLUG_LENGTH = 80;
 export const MAX_DISPLAY_NAME_LENGTH = 60;
 export const MAX_EMAIL_LENGTH = 254;
 export const MAX_URL_LENGTH = 500;
+export const MAX_CLOUDINARY_PUBLIC_ID_LENGTH = 200;
 export const MAX_BIO_LENGTH = 280;
 export const MAX_TITLE_LENGTH = 80;
 export const MAX_SHORT_DESC_LENGTH = 200;
 export const MAX_DESC_LENGTH = 2000;
 export const MAX_CATEGORIES = 5;
 export const MAX_TAGS = 12;
+export const MAX_SCREENSHOTS = 6;
 export const MAX_FEATURED_ACHIEVEMENTS = 6;
 export const MAX_SAVE_KEYS = 50;
 
@@ -39,6 +42,15 @@ export const httpsUrlSchema = z
   .max(MAX_URL_LENGTH)
   .regex(HTTPS_URL_PATTERN, 'URL must use https:// with no whitespace or HTML characters.');
 
+export const cloudinaryPublicIdSchema = z
+  .string()
+  .min(1)
+  .max(MAX_CLOUDINARY_PUBLIC_ID_LENGTH)
+  .regex(
+    CLOUDINARY_PUBLIC_ID_PATTERN,
+    'Public ID may contain only letters, numbers, underscores, hyphens, and single forward slashes with no path traversal.',
+  );
+
 export const themePreferenceSchema = z.enum(['dark', 'light', 'system']);
 
 export const userPrivateCreateSchema = z
@@ -47,6 +59,7 @@ export const userPrivateCreateSchema = z
     email: z.string().email().min(3).max(MAX_EMAIL_LENGTH),
     displayName: z.string().trim().min(1).max(MAX_DISPLAY_NAME_LENGTH),
     photoUrl: httpsUrlSchema.nullable().optional(),
+    profilePicturePublicId: cloudinaryPublicIdSchema.nullable().optional(),
     themePreference: themePreferenceSchema,
     personalizationOptIn: z.boolean(),
     locale: z.string().min(2).max(20).nullable().optional(),
@@ -59,6 +72,7 @@ export const publicProfileCreateSchema = z
     displayName: z.string().trim().min(1).max(MAX_DISPLAY_NAME_LENGTH),
     bio: z.string().max(MAX_BIO_LENGTH).nullable().optional(),
     avatarUrl: httpsUrlSchema.nullable().optional(),
+    profilePicturePublicId: cloudinaryPublicIdSchema.nullable().optional(),
     bannerUrl: httpsUrlSchema.nullable().optional(),
     isPublic: z.boolean(),
     featuredAchievementIds: z.array(idSchema).max(MAX_FEATURED_ACHIEVEMENTS).optional(),
@@ -69,6 +83,7 @@ export const userPrivateUpdateSchema = z
   .object({
     displayName: z.string().trim().min(1).max(MAX_DISPLAY_NAME_LENGTH),
     photoUrl: httpsUrlSchema.nullable().optional(),
+    profilePicturePublicId: cloudinaryPublicIdSchema.nullable().optional(),
     themePreference: themePreferenceSchema,
     personalizationOptIn: z.boolean(),
     locale: z.string().trim().min(2).max(20).nullable().optional(),
@@ -80,9 +95,25 @@ export const publicProfileUpdateSchema = z
     displayName: z.string().trim().min(1).max(MAX_DISPLAY_NAME_LENGTH),
     bio: z.string().max(MAX_BIO_LENGTH).nullable().optional(),
     avatarUrl: httpsUrlSchema.nullable().optional(),
+    profilePicturePublicId: cloudinaryPublicIdSchema.nullable().optional(),
     bannerUrl: httpsUrlSchema.nullable().optional(),
     isPublic: z.boolean(),
     featuredAchievementIds: z.array(idSchema).max(MAX_FEATURED_ACHIEVEMENTS).optional(),
+  })
+  .strict();
+
+export const avatarAtomicUpdateSchema = z
+  .object({
+    avatarUrl: httpsUrlSchema.nullable(),
+    profilePicturePublicId: cloudinaryPublicIdSchema.nullable().optional(),
+  })
+  .strict();
+
+export const studioAppearanceSchema = z
+  .object({
+    bannerImageUrl: httpsUrlSchema.nullable().optional(),
+    bannerPublicId: cloudinaryPublicIdSchema.nullable().optional(),
+    updatedBy: idSchema,
   })
   .strict();
 
@@ -111,6 +142,9 @@ export const gameSchema = z
     categories: z.array(z.string().min(1).max(60)).max(MAX_CATEGORIES),
     tags: z.array(z.string().min(1).max(60)).max(MAX_TAGS),
     coverUrl: httpsUrlSchema.nullable().optional(),
+    coverPublicId: cloudinaryPublicIdSchema.nullable().optional(),
+    screenshots: z.array(httpsUrlSchema).max(MAX_SCREENSHOTS).optional(),
+    screenshotPublicIds: z.array(cloudinaryPublicIdSchema).max(MAX_SCREENSHOTS).optional(),
     launchUrl: httpsUrlSchema.nullable().optional(),
     status: z.enum(['published', 'awaiting_url', 'draft', 'archived']),
     featured: z.boolean(),

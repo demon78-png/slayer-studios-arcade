@@ -1,0 +1,47 @@
+name: Firestore Rules Emulator Tests
+
+on:
+  push:
+    branches: ['main']
+  pull_request:
+    branches: ['main']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: firestore-emulator-tests-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  rules-emulator-test:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v5
+
+      - name: Set up Node.js 24
+        uses: actions/setup-node@v6
+        with:
+          node-version: '24'
+          cache: 'npm'
+
+      - name: Set up Java 25 (Temurin)
+        uses: actions/setup-java@v5
+        with:
+          distribution: 'temurin'
+          java-version: '25'
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Lint Firestore security rules
+        run: npx eslint firestore.rules
+
+      - name: Run Firestore Emulator rules tests (offline demo project)
+        run: >
+          npx --yes firebase-tools@16.0.1 emulators:exec
+          --project demo-slayer-arcade-rules
+          --only firestore
+          "npx vitest run firestore.rules.test.ts"

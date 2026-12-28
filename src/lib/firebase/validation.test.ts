@@ -2,12 +2,19 @@ import { describe, expect, it } from 'vitest';
 import blueprint from '../../../firebase-blueprint.json';
 import rulesSource from '../../../firestore.rules?raw';
 import {
+  avatarAtomicUpdateSchema,
+  CLOUDINARY_PUBLIC_ID_PATTERN,
+  cloudinaryPublicIdSchema,
   gameSchema,
   idSchema,
+  MAX_SCREENSHOTS,
   publicProfileCreateSchema,
+  publicProfileUpdateSchema,
   sanitizeDisplayName,
   sanitizeOptionalHttpsUrl,
+  studioAppearanceSchema,
   userPrivateCreateSchema,
+  userPrivateUpdateSchema,
 } from './validation';
 import { buildFirestoreErrorInfo, OperationType } from './errors';
 
@@ -121,5 +128,179 @@ describe('Firebase blueprint, rules, and Zod validation sync', () => {
     expect(rulesSource).toContain('match /{document=**}');
     expect(rulesSource).toContain('request.auth.token.email_verified == true');
     expect(rulesSource).toContain("rules_version = '2';");
+  });
+
+  it('validates Cloudinary public IDs and rejects traversal, slashes, dots, and oversize IDs', () => {
+    expect(cloudinaryPublicIdSchema.safeParse('slayer-arcade/avatars/user_123').success).toBe(true);
+    expect(cloudinaryPublicIdSchema.safeParse('banner-hero-2026').success).toBe(true);
+    expect(cloudinaryPublicIdSchema.safeParse('../secret').success).toBe(false);
+    expect(cloudinaryPublicIdSchema.safeParse('slayer/../admin').success).toBe(false);
+    expect(cloudinaryPublicIdSchema.safeParse('/leading-slash').success).toBe(false);
+    expect(cloudinaryPublicIdSchema.safeParse('trailing-slash/').success).toBe(false);
+    expect(cloudinaryPublicIdSchema.safeParse('double//slash').success).toBe(false);
+    expect(cloudinaryPublicIdSchema.safeParse('has spaces/img').success).toBe(false);
+    expect(cloudinaryPublicIdSchema.safeParse('has.ext').success).toBe(false);
+    expect(cloudinaryPublicIdSchema.safeParse('a'.repeat(201)).success).toBe(false);
+  });
+
+  it('keeps Cloudinary public ID pattern synchronized across blueprint, rules, and Zod', () => {
+    const blueprintPattern = blueprint.entities.StudioAppearance.properties.bannerPublicId.pattern;
+    expect(new RegExp(blueprintPattern).source.replace(/\\-/g, '-')).toBe(
+      CLOUDINARY_PUBLIC_ID_PATTERN.source,
+    );
+    expect(rulesSource).toContain(`id.matches('${blueprintPattern.replace(/\\/g, '\\\\')}')`);
+  });
+
+  it('validates studioSettings/appearance schema and firestore.rules lockdown', () => {
+    expect(
+      studioAppearanceSchema.safeParse({
+        bannerImageUrl: 'https://res.cloudinary.com/demo/image/upload/v1/slayer-arcade/banner.webp',
+        bannerPublicId: 'slayer-arcade/banner',
+        updatedBy: 'admin_uid_1',
+      }).success,
+    ).toBe(true);
+
+    expect(
+      studioAppearanceSchema.safeParse({
+        bannerImageUrl: 'http://insecure.example/banner.png',
+        updatedBy: 'admin_uid_1',
+      }).success,
+    ).toBe(false);
+
+    expect(
+      studioAppearanceSchema.safeParse({
+        bannerImageUrl: null,
+        bannerPublicId: null,
+        updatedBy: 'admin_uid_1',
+        extraField: 'shadow',
+      }).success,
+    ).toBe(false);
+
+    expect(rulesSource).toContain('match /studioSettings/{docId}');
+    expect(rulesSource).toContain("allow get: if docId == 'appearance';");
+    expect(rulesSource).toContain('allow list, delete: if false;');
+    expect(rulesSource).toContain('isValidStudioAppearance(incoming())');
+  });
+
+  it('supports optional media fields while preserving legacy HTTPS URL compatibility', () => {
+    const legacyPrivate = userPrivateCreateSchema.safeParse({
+      uid: 'user_123',
+      email: 'player@example.com',
+      displayName: 'Legacy Player',
+      photoUrl: 'https://lh3.googleusercontent.com/a/legacy-avatar',
+      themePreference: 'dark',
+      personalizationOptIn: false,
+    });
+    expect(legacyPrivate.success).toBe(true);
+
+    const mediaPrivate = userPrivateUpdateSchema.safeParse({
+      displayName: 'Media Player',
+      photoUrl: 'https://res.cloudinary.com/demo/image/upload/v1/slayer-arcade/avatars/u1.webp',
+      profilePicturePublicId: 'slayer-arcade/avatars/u1',
+      themePreference: 'system',
+      personalizationOptIn: true,
+    });
+    expect(mediaPrivate.success).toBe(true);
+
+    const mediaPublic = publicProfileUpdateSchema.safeParse({
+      displayName: 'Media Player',
+      avatarUrl: 'https://res.cloudinary.com/demo/image/upload/v1/slayer-arcade/avatars/u1.webp',
+      profilePicturePublicId: 'slayer-arcade/avatars/u1',
+      bannerUrl: null,
+      isPublic: true,
+    });
+    expect(mediaPublic.success).toBe(true);
+
+    expect(
+      avatarAtomicUpdateSchema.safeParse({
+        avatarUrl: 'https://res.cloudinary.com/demo/image/upload/v1/slayer-arcade/avatars/u1.webp',
+        profilePicturePublicId: 'slayer-arcade/avatars/u1',
+      }).success,
+    ).toBe(true);
+    expect(avatarAtomicUpdateSchema.safeParse({ avatarUrl: null, profilePicturePublicId: null }).success).toBe(true);
+    expect(
+      avatarAtomicUpdateSchema.safeParse({
+        avatarUrl: 'https://res.cloudinary.com/demo/image/upload/v1/slayer-arcade/avatars/u1.webp',
+        profilePicturePublicId: '../evil',
+      }).success,
+    ).toBe(false);
+    expect(
+      avatarAtomicUpdateSchema.safeParse({
+        avatarUrl: 'https://res.cloudinary.com/demo/image/upload/v1/a.webp',
+        role: 'admin',
+      }).success,
+    ).toBe(false);
+  });
+
+  it('validates game coverPublicId and enforces MAX_SCREENSHOTS = 6', () => {
+    const validShots = Array.from({ length: MAX_SCREENSHOTS }, (_, i) =>
+      `https://res.cloudinary.com/demo/image/upload/v1/slayer-arcade/games/s${i}.webp`,
+    );
+    const validShotIds = Array.from({ length: MAX_SCREENSHOTS }, (_, i) =>
+      `slayer-arcade/games/s${i}`,
+    );
+
+    const ok = gameSchema.safeParse({
+      id: 'snake-game',
+      slug: 'snake-game',
+      title: 'Snake Game',
+      shortDescription: 'Classic arcade snake.',
+      description: 'Steer the snake, eat fruit, and beat your high score.',
+      categories: ['Arcade'],
+      tags: ['snake'],
+      coverUrl: 'https://res.cloudinary.com/demo/image/upload/v1/slayer-arcade/games/cover.webp',
+      coverPublicId: 'slayer-arcade/games/cover',
+      screenshots: validShots,
+      screenshotPublicIds: validShotIds,
+      launchUrl: null,
+      status: 'awaiting_url',
+      featured: true,
+      staffPick: false,
+      isNew: true,
+      supportsMobile: true,
+      supportsDesktop: true,
+      accentGradient: 'from-emerald-500 to-cyan-500',
+    });
+    expect(ok.success).toBe(true);
+
+    const tooMany = gameSchema.safeParse({
+      id: 'snake-game',
+      slug: 'snake-game',
+      title: 'Snake Game',
+      shortDescription: 'Classic arcade snake.',
+      description: 'Steer the snake, eat fruit, and beat your high score.',
+      categories: ['Arcade'],
+      tags: ['snake'],
+      screenshots: [...validShots, 'https://res.cloudinary.com/demo/image/upload/v1/extra.webp'],
+      status: 'awaiting_url',
+      featured: true,
+      staffPick: false,
+      isNew: true,
+      supportsMobile: true,
+      supportsDesktop: true,
+      accentGradient: 'from-emerald-500 to-cyan-500',
+    });
+    expect(tooMany.success).toBe(false);
+  });
+
+  it('keeps affectedKeys allowlists in firestore.rules synchronized with M11.1 fields', () => {
+    expect(rulesSource).toContain("'coverPublicId'");
+    expect(rulesSource).toContain("'screenshots'");
+    expect(rulesSource).toContain("'screenshotPublicIds'");
+    expect(rulesSource).toContain("'profilePicturePublicId'");
+    expect(rulesSource).toContain("'profilePictureUpdatedAt'");
+  });
+
+  it('validates all six screenshot array indexes (0-5) explicitly in firestore.rules', () => {
+    expect(rulesSource).toContain('function isValidScreenshotUrlList(value)');
+    expect(rulesSource).toContain('function isValidScreenshotPublicIdList(value)');
+    for (let i = 0; i < 6; i++) {
+      expect(rulesSource).toContain(`(value.size() < ${i + 1} || isValidHttpsUrl(value[${i}]))`);
+      expect(rulesSource).toContain(
+        `(value.size() < ${i + 1} || isValidCloudinaryPublicId(value[${i}]))`,
+      );
+    }
+    expect(rulesSource).not.toContain('function isBoundedHttpsUrlList(');
+    expect(rulesSource).not.toContain('function isBoundedPublicIdList(');
   });
 });

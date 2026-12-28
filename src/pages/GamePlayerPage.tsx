@@ -22,7 +22,7 @@ import { getGameBySlug, getStatusLabel, SLAYER_CATALOG } from '../data/catalog';
 import { useFavorites } from '../hooks/useFavorites';
 import { submitModerationReport } from '../services/community/communityService';
 import { validateInboundGameMessage } from '../services/games/gameBridge';
-import { validateGameLaunchUrl } from '../services/games/launchValidator';
+import { buildGameIframeSandbox, validateGameLaunchUrl } from '../services/games/launchValidator';
 import { recordGamePlay } from '../services/player/playerService';
 import type { ReportReason } from '../types/community';
 
@@ -337,12 +337,16 @@ export function GamePlayerPage() {
                 </div>
               )}
 
+              {/* Omit allow-same-origin by default. Future isolated cross-origin games requiring
+                  origin-scoped localStorage/IndexedDB must opt in explicitly after review.
+                  Note: client-side launch URL validation cannot prevent HTTP server redirects;
+                  game origins must enforce strict _headers/CSP server-side. */}
               <iframe
                 key={iframeKey}
                 ref={iframeRef}
                 src={game.launchUrl}
                 title={`${game.title} game player`}
-                sandbox="allow-scripts allow-same-origin allow-pointer-lock"
+                sandbox={buildGameIframeSandbox()}
                 referrerPolicy="no-referrer"
                 allow="fullscreen"
                 onLoad={() => {

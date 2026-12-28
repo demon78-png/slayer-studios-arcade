@@ -83,10 +83,47 @@ service cloud.firestore {
         || (data[field] is string && data[field].size() >= minLen && data[field].size() <= maxLen);
     }
 
+    function isValidCloudinaryPublicId(id) {
+      return id is string
+        && id.size() >= 1
+        && id.size() <= 200
+        && id.matches('^[a-zA-Z0-9_\\-]+(?:/[a-zA-Z0-9_\\-]+)*$');
+    }
+
+    function isOptionalCloudinaryPublicId(data, field) {
+      return !(field in data)
+        || data[field] == null
+        || isValidCloudinaryPublicId(data[field]);
+    }
+
     function isBoundedStringList(value, maxItems) {
       return value is list
         && value.size() <= maxItems
         && (value.size() == 0 || (value[0] is string && value[0].size() >= 1 && value[0].size() <= 60));
+    }
+
+    // Explicitly validates every permitted index (0-5) using short-circuit size guards
+    // so malformed elements at indexes 1-5 are rejected even when index 0 is valid.
+    function isValidScreenshotUrlList(value) {
+      return value is list
+        && value.size() <= 6
+        && (value.size() < 1 || isValidHttpsUrl(value[0]))
+        && (value.size() < 2 || isValidHttpsUrl(value[1]))
+        && (value.size() < 3 || isValidHttpsUrl(value[2]))
+        && (value.size() < 4 || isValidHttpsUrl(value[3]))
+        && (value.size() < 5 || isValidHttpsUrl(value[4]))
+        && (value.size() < 6 || isValidHttpsUrl(value[5]));
+    }
+
+    function isValidScreenshotPublicIdList(value) {
+      return value is list
+        && value.size() <= 6
+        && (value.size() < 1 || isValidCloudinaryPublicId(value[0]))
+        && (value.size() < 2 || isValidCloudinaryPublicId(value[1]))
+        && (value.size() < 3 || isValidCloudinaryPublicId(value[2]))
+        && (value.size() < 4 || isValidCloudinaryPublicId(value[3]))
+        && (value.size() < 5 || isValidCloudinaryPublicId(value[4]))
+        && (value.size() < 6 || isValidCloudinaryPublicId(value[5]));
     }
 
     function userDocExists(userId) {
@@ -105,10 +142,10 @@ service cloud.firestore {
         ])
         && data.keys().hasOnly([
           'id', 'slug', 'title', 'shortDescription', 'description',
-          'categories', 'tags', 'coverUrl', 'launchUrl', 'status',
-          'featured', 'staffPick', 'isNew', 'supportsMobile',
-          'supportsDesktop', 'accentGradient', 'version',
-          'createdAt', 'updatedAt'
+          'categories', 'tags', 'coverUrl', 'coverPublicId', 'screenshots',
+          'screenshotPublicIds', 'launchUrl', 'status', 'featured',
+          'staffPick', 'isNew', 'supportsMobile', 'supportsDesktop',
+          'accentGradient', 'version', 'createdAt', 'updatedAt'
         ])
         && isValidId(data.id)
         && data.id == gameId
@@ -119,6 +156,9 @@ service cloud.firestore {
         && isBoundedStringList(data.categories, 5)
         && isBoundedStringList(data.tags, 12)
         && isOptionalHttpsUrl(data, 'coverUrl')
+        && isOptionalCloudinaryPublicId(data, 'coverPublicId')
+        && (!('screenshots' in data) || isValidScreenshotUrlList(data.screenshots))
+        && (!('screenshotPublicIds' in data) || isValidScreenshotPublicIdList(data.screenshotPublicIds))
         && isOptionalHttpsUrl(data, 'launchUrl')
         && data.status in ['published', 'awaiting_url', 'draft', 'archived']
         && data.featured is bool
@@ -156,14 +196,18 @@ service cloud.firestore {
           'personalizationOptIn', 'createdAt', 'updatedAt'
         ])
         && data.keys().hasOnly([
-          'uid', 'email', 'displayName', 'photoUrl', 'themePreference',
-          'personalizationOptIn', 'locale', 'createdAt', 'updatedAt'
+          'uid', 'email', 'displayName', 'photoUrl',
+          'profilePicturePublicId', 'profilePictureUpdatedAt',
+          'themePreference', 'personalizationOptIn', 'locale',
+          'createdAt', 'updatedAt'
         ])
         && isValidId(data.uid)
         && data.uid == userId
         && data.email is string && data.email.size() >= 3 && data.email.size() <= 254
         && data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 60
         && isOptionalHttpsUrl(data, 'photoUrl')
+        && isOptionalCloudinaryPublicId(data, 'profilePicturePublicId')
+        && (!('profilePictureUpdatedAt' in data) || data.profilePictureUpdatedAt == null || data.profilePictureUpdatedAt is timestamp)
         && data.themePreference in ['dark', 'light', 'system']
         && data.personalizationOptIn is bool
         && isOptionalBoundedString(data, 'locale', 2, 20)
@@ -176,14 +220,18 @@ service cloud.firestore {
           'uid', 'displayName', 'isPublic', 'createdAt', 'updatedAt'
         ])
         && data.keys().hasOnly([
-          'uid', 'displayName', 'bio', 'avatarUrl', 'bannerUrl',
-          'isPublic', 'featuredAchievementIds', 'createdAt', 'updatedAt'
+          'uid', 'displayName', 'bio', 'avatarUrl',
+          'profilePicturePublicId', 'profilePictureUpdatedAt',
+          'bannerUrl', 'isPublic', 'featuredAchievementIds',
+          'createdAt', 'updatedAt'
         ])
         && isValidId(data.uid)
         && data.uid == userId
         && data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 60
         && isOptionalBoundedString(data, 'bio', 0, 280)
         && isOptionalHttpsUrl(data, 'avatarUrl')
+        && isOptionalCloudinaryPublicId(data, 'profilePicturePublicId')
+        && (!('profilePictureUpdatedAt' in data) || data.profilePictureUpdatedAt == null || data.profilePictureUpdatedAt is timestamp)
         && isOptionalHttpsUrl(data, 'bannerUrl')
         && data.isPublic is bool
         && (
@@ -437,6 +485,15 @@ service cloud.firestore {
         && data.updatedAt is timestamp;
     }
 
+    function isValidStudioAppearance(data) {
+      return data.keys().hasAll(['updatedAt', 'updatedBy'])
+        && data.keys().hasOnly(['bannerImageUrl', 'bannerPublicId', 'updatedAt', 'updatedBy'])
+        && isOptionalHttpsUrl(data, 'bannerImageUrl')
+        && isOptionalCloudinaryPublicId(data, 'bannerPublicId')
+        && data.updatedAt is timestamp
+        && isValidId(data.updatedBy);
+    }
+
     // -------------------------------------------------------------------------
     // Collection Security Rules (Every blueprint path explicitly matched)
     // -------------------------------------------------------------------------
@@ -458,9 +515,10 @@ service cloud.firestore {
         && incoming().updatedAt == request.time
         && incoming().diff(existing()).affectedKeys().hasOnly([
           'slug', 'title', 'shortDescription', 'description',
-          'categories', 'tags', 'coverUrl', 'launchUrl', 'status',
-          'featured', 'staffPick', 'isNew', 'supportsMobile',
-          'supportsDesktop', 'accentGradient', 'version', 'updatedAt'
+          'categories', 'tags', 'coverUrl', 'coverPublicId', 'screenshots',
+          'screenshotPublicIds', 'launchUrl', 'status', 'featured',
+          'staffPick', 'isNew', 'supportsMobile', 'supportsDesktop',
+          'accentGradient', 'version', 'updatedAt'
         ]);
       allow delete: if isAdmin() && isValidId(gameId);
 
@@ -635,6 +693,7 @@ service cloud.firestore {
         && isValidId(userId)
         && isValidUserPrivate(incoming(), userId)
         && incoming().email == request.auth.token.email
+        && (!('profilePictureUpdatedAt' in incoming()) || incoming().profilePictureUpdatedAt == null || incoming().profilePictureUpdatedAt == request.time)
         && incoming().createdAt == request.time
         && incoming().updatedAt == request.time;
       allow update: if isValidId(userId)
@@ -644,17 +703,25 @@ service cloud.firestore {
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time
         && (
+          !incoming().diff(existing()).affectedKeys().hasAny(['profilePictureUpdatedAt'])
+          || !('profilePictureUpdatedAt' in incoming())
+          || incoming().profilePictureUpdatedAt == null
+          || incoming().profilePictureUpdatedAt == request.time
+        )
+        && (
           (
             isVerifiedOwner(userId)
             && incoming().diff(existing()).affectedKeys().hasOnly([
-              'displayName', 'photoUrl', 'themePreference',
+              'displayName', 'photoUrl', 'profilePicturePublicId',
+              'profilePictureUpdatedAt', 'themePreference',
               'personalizationOptIn', 'locale', 'updatedAt'
             ])
           )
           || (
             isAdmin()
             && incoming().diff(existing()).affectedKeys().hasOnly([
-              'displayName', 'photoUrl', 'themePreference',
+              'displayName', 'photoUrl', 'profilePicturePublicId',
+              'profilePictureUpdatedAt', 'themePreference',
               'personalizationOptIn', 'locale', 'updatedAt'
             ])
           )
@@ -817,6 +884,7 @@ service cloud.firestore {
       allow create: if isVerifiedOwner(userId)
         && isValidId(userId)
         && isValidPublicProfile(incoming(), userId)
+        && (!('profilePictureUpdatedAt' in incoming()) || incoming().profilePictureUpdatedAt == null || incoming().profilePictureUpdatedAt == request.time)
         && incoming().createdAt == request.time
         && incoming().updatedAt == request.time
         && existsAfter(/databases/$(database)/documents/users/$(userId));
@@ -826,18 +894,26 @@ service cloud.firestore {
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time
         && (
+          !incoming().diff(existing()).affectedKeys().hasAny(['profilePictureUpdatedAt'])
+          || !('profilePictureUpdatedAt' in incoming())
+          || incoming().profilePictureUpdatedAt == null
+          || incoming().profilePictureUpdatedAt == request.time
+        )
+        && (
           (
             isVerifiedOwner(userId)
             && incoming().diff(existing()).affectedKeys().hasOnly([
-              'displayName', 'bio', 'avatarUrl', 'bannerUrl',
-              'isPublic', 'featuredAchievementIds', 'updatedAt'
+              'displayName', 'bio', 'avatarUrl', 'profilePicturePublicId',
+              'profilePictureUpdatedAt', 'bannerUrl', 'isPublic',
+              'featuredAchievementIds', 'updatedAt'
             ])
           )
           || (
             isAdmin()
             && incoming().diff(existing()).affectedKeys().hasOnly([
-              'displayName', 'bio', 'avatarUrl', 'bannerUrl',
-              'isPublic', 'featuredAchievementIds', 'updatedAt'
+              'displayName', 'bio', 'avatarUrl', 'profilePicturePublicId',
+              'profilePictureUpdatedAt', 'bannerUrl', 'isPublic',
+              'featuredAchievementIds', 'updatedAt'
             ])
           )
         );
@@ -927,6 +1003,25 @@ service cloud.firestore {
           'status', 'resolutionNote', 'updatedAt'
         ]);
       allow delete: if isAdmin() && isValidId(reportId);
+    }
+
+    match /studioSettings/{docId} {
+      // Global studio appearance settings; public single-doc get on 'appearance' only.
+      allow get: if docId == 'appearance';
+      allow list, delete: if false;
+      allow create: if isAdmin()
+        && docId == 'appearance'
+        && isValidStudioAppearance(incoming())
+        && incoming().updatedBy == request.auth.uid
+        && incoming().updatedAt == request.time;
+      allow update: if isAdmin()
+        && docId == 'appearance'
+        && isValidStudioAppearance(incoming())
+        && incoming().updatedBy == request.auth.uid
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'bannerImageUrl', 'bannerPublicId', 'updatedAt', 'updatedBy'
+        ]);
     }
 
     match /test/{docId} {

@@ -1,6 +1,12 @@
 import { describe, expect, it } from 'vitest';
+import gamePlayerPageSource from '../../pages/GamePlayerPage.tsx?raw';
 import { createSaveResponseMessage, validateInboundGameMessage } from './gameBridge';
-import { validateGameLaunchUrl } from './launchValidator';
+import {
+  buildGameIframeSandbox,
+  DEFAULT_GAME_SANDBOX,
+  RECOMMENDED_GAME_CSP,
+  validateGameLaunchUrl,
+} from './launchValidator';
 
 describe('validateGameLaunchUrl', () => {
   const allowlist = ['https://games.slayerstudios.example'];
@@ -25,13 +31,96 @@ describe('validateGameLaunchUrl', () => {
   });
 
   it('accepts exact approved HTTPS origin and optional localhost http dev mode', () => {
-    const ok = validateGameLaunchUrl('https://games.slayerstudios.example/snake/', allowlist);
+    const ok = validateGameLaunchUrl('https://games.slayerstudios.example/snake/', allowlist, {
+      arcadeOrigin: 'https://demon78-png.github.io',
+    });
     expect(ok).toEqual({ allowed: true, origin: 'https://games.slayerstudios.example' });
 
     expect(
-      validateGameLaunchUrl('http://localhost:5173/snake', [], { allowLocalhostHttp: true }).allowed,
+      validateGameLaunchUrl('http://localhost:5173/snake', [], {
+        allowLocalhostHttp: true,
+        arcadeOrigin: 'http://localhost:3000',
+      }).allowed,
     ).toBe(true);
     expect(validateGameLaunchUrl('http://localhost:5173/snake', []).allowed).toBe(false);
+  });
+
+  it('explicitly rejects the Arcade own origin even when allowlisted or in localhost dev mode', () => {
+    const arcadeOrigin = 'https://demon78-png.github.io';
+    expect(
+      validateGameLaunchUrl(
+        'https://demon78-png.github.io/slayer-studios-arcade/games/snake/',
+        [arcadeOrigin],
+        { arcadeOrigin },
+      ).allowed,
+    ).toBe(false);
+
+    expect(
+      validateGameLaunchUrl('http://localhost:3000/game/', ['http://localhost:3000'], {
+        allowLocalhostHttp: true,
+        arcadeOrigin: 'http://localhost:3000',
+      }).allowed,
+    ).toBe(false);
+  });
+
+  it('rejects wildcard allowlist entries, subdomains, port mismatches, and backslash URLs', () => {
+    expect(
+      validateGameLaunchUrl('https://evil.pages.dev/game', ['https://*.pages.dev'], {
+        arcadeOrigin: 'https://demon78-png.github.io',
+      }).allowed,
+    ).toBe(false);
+
+    expect(
+      validateGameLaunchUrl('https://sub.games.slayerstudios.example/game', allowlist, {
+        arcadeOrigin: 'https://demon78-png.github.io',
+      }).allowed,
+    ).toBe(false);
+
+    expect(
+      validateGameLaunchUrl('https://games.slayerstudios.example.evil.example/game', allowlist, {
+        arcadeOrigin: 'https://demon78-png.github.io',
+      }).allowed,
+    ).toBe(false);
+
+    expect(
+      validateGameLaunchUrl('https://games.slayerstudios.example:8443/game', allowlist, {
+        arcadeOrigin: 'https://demon78-png.github.io',
+      }).allowed,
+    ).toBe(false);
+
+    expect(
+      validateGameLaunchUrl('https://games.slayerstudios.example\\@evil.example/game', allowlist, {
+        arcadeOrigin: 'https://demon78-png.github.io',
+      }).allowed,
+    ).toBe(false);
+
+    expect(
+      validateGameLaunchUrl('https://*.slayerstudios.example/game', allowlist, {
+        arcadeOrigin: 'https://demon78-png.github.io',
+      }).allowed,
+    ).toBe(false);
+  });
+
+  it('defaults iframe sandbox to omit allow-same-origin and provides restrictive game CSP', () => {
+    expect(buildGameIframeSandbox()).toBe(DEFAULT_GAME_SANDBOX);
+    expect(buildGameIframeSandbox()).not.toContain('allow-same-origin');
+    expect(buildGameIframeSandbox()).toContain('allow-scripts');
+    expect(buildGameIframeSandbox({ allowSameOriginStorage: true })).toBe(
+      'allow-scripts allow-same-origin allow-pointer-lock',
+    );
+
+    expect(RECOMMENDED_GAME_CSP).toContain("object-src 'none'");
+    expect(RECOMMENDED_GAME_CSP).toContain("form-action 'none'");
+    expect(RECOMMENDED_GAME_CSP).toContain('frame-ancestors https://demon78-png.github.io');
+    expect(RECOMMENDED_GAME_CSP).not.toContain('frame-ancestors *');
+  });
+
+  it('wires buildGameIframeSandbox() into GamePlayerPage without hardcoded allow-same-origin', () => {
+    expect(gamePlayerPageSource).toContain('buildGameIframeSandbox');
+    expect(gamePlayerPageSource).toContain('sandbox={buildGameIframeSandbox()}');
+    expect(gamePlayerPageSource).not.toContain('sandbox="allow-scripts allow-same-origin');
+    expect(gamePlayerPageSource).toContain('validateGameLaunchUrl(game.launchUrl)');
+    expect(gamePlayerPageSource).toContain('validateInboundGameMessage(');
   });
 });
 
@@ -132,5 +221,15 @@ describe('validateInboundGameMessage', () => {
       version: 1,
       payload: { accepted: true, revision: 4 },
     });
+  });
+
+  it('rejects postMessage from a redirected origin even if source window matches', () => {
+    expect(
+      validateInboundGameMessage({
+        ...baseParams,
+        origin: 'https://redirected-other-origin.pages.dev',
+        data: { type: 'GAME_READY', gameId: 'snake-game', version: 1 },
+      }).ok,
+    ).toBe(false);
   });
 });

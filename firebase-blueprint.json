@@ -45,6 +45,20 @@
           "maxLength": 500,
           "pattern": "^https://[^\\s<>\"']+$"
         },
+        "coverPublicId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200,
+          "pattern": "^[a-zA-Z0-9_\\-]+(?:/[a-zA-Z0-9_\\-]+)*$"
+        },
+        "screenshots": {
+          "type": "array",
+          "description": "Bounded list of up to 6 HTTPS screenshot URLs."
+        },
+        "screenshotPublicIds": {
+          "type": "array",
+          "description": "Bounded list of up to 6 Cloudinary public IDs matching screenshots."
+        },
         "launchUrl": {
           "type": "string",
           "maxLength": 500,
@@ -187,6 +201,16 @@
           "maxLength": 500,
           "pattern": "^https://[^\\s<>\"']+$"
         },
+        "profilePicturePublicId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200,
+          "pattern": "^[a-zA-Z0-9_\\-]+(?:/[a-zA-Z0-9_\\-]+)*$"
+        },
+        "profilePictureUpdatedAt": {
+          "type": "string",
+          "format": "date-time"
+        },
         "themePreference": {
           "type": "string",
           "enum": ["dark", "light", "system"]
@@ -242,6 +266,16 @@
           "type": "string",
           "maxLength": 500,
           "pattern": "^https://[^\\s<>\"']+$"
+        },
+        "profilePicturePublicId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200,
+          "pattern": "^[a-zA-Z0-9_\\-]+(?:/[a-zA-Z0-9_\\-]+)*$"
+        },
+        "profilePictureUpdatedAt": {
+          "type": "string",
+          "format": "date-time"
         },
         "bannerUrl": {
           "type": "string",
@@ -1182,6 +1216,35 @@
         "updatedAt"
       ]
     },
+    "StudioAppearance": {
+      "title": "StudioAppearance",
+      "description": "Global Slayer Studios arcade appearance settings (singleton doc 'appearance').",
+      "type": "object",
+      "properties": {
+        "bannerImageUrl": {
+          "type": "string",
+          "maxLength": 500,
+          "pattern": "^https://[^\\s<>\"']+$"
+        },
+        "bannerPublicId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200,
+          "pattern": "^[a-zA-Z0-9_\\-]+(?:/[a-zA-Z0-9_\\-]+)*$"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedBy": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        }
+      },
+      "required": ["updatedAt", "updatedBy"]
+    },
     "ConnectionCheck": {
       "title": "ConnectionCheck",
       "description": "Read-only sentinel document used exclusively by startup Firestore connectivity verification.",
@@ -1282,6 +1345,10 @@
     "/announcements/{announcementId}": {
       "schema": { "$ref": "#/entities/Announcement" },
       "description": "Studio announcements; public read only when published, admin write."
+    },
+    "/studioSettings/{docId}": {
+      "schema": { "$ref": "#/entities/StudioAppearance" },
+      "description": "Global studio appearance settings; public single-doc get on 'appearance', no list/delete, admin write."
     },
     "/test/{docId}": {
       "schema": { "$ref": "#/entities/ConnectionCheck" },

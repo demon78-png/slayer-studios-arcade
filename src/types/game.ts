@@ -13,6 +13,9 @@ export interface GameRecord {
   categories: readonly string[];
   tags: readonly string[];
   coverUrl: string | null;
+  coverPublicId?: string | null;
+  screenshots?: readonly string[];
+  screenshotPublicIds?: readonly string[];
   launchUrl: string | null;
   status: GameStatus;
   featured: boolean;

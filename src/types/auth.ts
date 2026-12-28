@@ -8,6 +8,8 @@ export interface UserPrivateProfile {
   email: string;
   displayName: string;
   photoUrl?: string | null;
+  profilePicturePublicId?: string | null;
+  profilePictureUpdatedAt?: Timestamp | null;
   themePreference: ThemePreference;
   personalizationOptIn: boolean;
   locale?: string | null;
@@ -20,11 +22,20 @@ export interface PublicPlayerProfile {
   displayName: string;
   bio?: string | null;
   avatarUrl?: string | null;
+  profilePicturePublicId?: string | null;
+  profilePictureUpdatedAt?: Timestamp | null;
   bannerUrl?: string | null;
   isPublic: boolean;
   featuredAchievementIds?: string[];
   createdAt: Timestamp;
   updatedAt: Timestamp;
+}
+
+export interface StudioAppearanceSettings {
+  bannerImageUrl?: string | null;
+  bannerPublicId?: string | null;
+  updatedAt: Timestamp;
+  updatedBy: string;
 }
 
 export interface StaffRoleRecord {

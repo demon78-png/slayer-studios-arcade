@@ -16,6 +16,7 @@ import {
 import { db } from '../../lib/firebase/app';
 import { handleFirestoreError, OperationType } from '../../lib/firebase/errors';
 import {
+  avatarAtomicUpdateSchema,
   favoriteCreateSchema,
   historyCreateSchema,
   idSchema,
@@ -339,5 +340,45 @@ export async function updatePublicProfile(
     return updated.exists() ? (updated.data() as PublicPlayerProfile) : null;
   } catch (error) {
     handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export interface UpdatePlayerAvatarAtomicInput {
+  avatarUrl: string | null;
+  profilePicturePublicId?: string | null;
+}
+
+/**
+ * Atomically updates both private users/{uid} and publicProfiles/{uid} avatar fields
+ * using a single Firestore writeBatch without overwriting unrelated profile fields.
+ */
+export async function updatePlayerAvatarAtomic(
+  uid: string,
+  input: UpdatePlayerAvatarAtomicInput,
+): Promise<void> {
+  const safeUid = idSchema.parse(uid);
+  const validated = avatarAtomicUpdateSchema.parse(input);
+  const nextPublicId =
+    validated.avatarUrl === null ? null : (validated.profilePicturePublicId ?? null);
+  const nextUpdatedAt = validated.avatarUrl === null ? null : serverTimestamp();
+
+  const batch = writeBatch(db);
+  batch.update(doc(db, 'users', safeUid), {
+    photoUrl: validated.avatarUrl,
+    profilePicturePublicId: nextPublicId,
+    profilePictureUpdatedAt: nextUpdatedAt,
+    updatedAt: serverTimestamp(),
+  });
+  batch.update(doc(db, 'publicProfiles', safeUid), {
+    avatarUrl: validated.avatarUrl,
+    profilePicturePublicId: nextPublicId,
+    profilePictureUpdatedAt: nextUpdatedAt,
+    updatedAt: serverTimestamp(),
+  });
+
+  try {
+    await batch.commit();
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, `users/${safeUid}+publicProfiles/${safeUid}`);
   }
 }
