@@ -1,8 +1,10 @@
 import { useEffect, useState, type FormEvent } from 'react';
+import { Link } from 'react-router-dom';
 import { Download, Loader2, Save, Settings, ShieldCheck } from 'lucide-react';
 import { useAuth } from '../../app/providers/AuthProvider';
 import { useTheme } from '../../app/providers/ThemeProvider';
 import { useToast } from '../../app/providers/ToastProvider';
+import { AvatarImage } from '../../components/ui/AvatarImage';
 import { useFavorites } from '../../hooks/useFavorites';
 import { MAX_DISPLAY_NAME_LENGTH, userPrivateUpdateSchema } from '../../lib/firebase/validation';
 import { updateUserPrivateSettings } from '../../services/player/playerService';
@@ -43,7 +45,6 @@ export function SettingsPage() {
 
     const candidate = {
       displayName: displayName.trim(),
-      photoUrl: profile?.photoUrl ?? null,
       themePreference,
       personalizationOptIn,
       locale: locale.trim() || null,
@@ -59,7 +60,6 @@ export function SettingsPage() {
     try {
       const updated = await updateUserPrivateSettings(uid, {
         displayName: parsed.data.displayName,
-        photoUrl: parsed.data.photoUrl ?? null,
         themePreference: parsed.data.themePreference,
         personalizationOptIn: parsed.data.personalizationOptIn,
         locale: parsed.data.locale ?? null,
@@ -106,6 +106,29 @@ export function SettingsPage() {
             {formError}
           </div>
         )}
+
+        <div className="flex flex-wrap items-center justify-between gap-4 rounded-2xl border border-[var(--glass-border)] bg-[var(--surface-elevated)] p-4">
+          <div className="flex min-w-0 items-center gap-3.5">
+            <AvatarImage
+              src={profile?.photoUrl ?? null}
+              displayName={displayName || profile?.displayName || 'Player'}
+              size="lg"
+              variant="rounded"
+            />
+            <div className="min-w-0">
+              <p className="text-sm font-semibold text-[var(--text-main)]">Profile Picture</p>
+              <p className="mt-0.5 text-xs text-[var(--text-secondary)]">
+                Synced across your private account, public profile, and leaderboards.
+              </p>
+            </div>
+          </div>
+          <Link
+            to="/profile"
+            className="inline-flex min-h-[44px] items-center justify-center rounded-xl border border-[var(--glass-border)] px-4 text-xs font-semibold text-[var(--text-main)] transition hover:border-[var(--accent)] hover:text-[var(--accent)]"
+          >
+            Manage in Profile
+          </Link>
+        </div>
 
         <div>
           <p className="text-xs font-semibold tracking-wider text-[var(--text-secondary)] uppercase">

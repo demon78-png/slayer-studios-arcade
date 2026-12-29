@@ -22,6 +22,7 @@ import {
 import { useAuth } from '../providers/AuthProvider';
 import { useToast } from '../providers/ToastProvider';
 import { ThemeToggle } from '../../components/ui/ThemeToggle';
+import { AvatarImage } from '../../components/ui/AvatarImage';
 
 const ADMIN_LINKS = [
   { to: '/admin', label: 'Overview', icon: LayoutDashboard, end: true },
@@ -41,8 +42,9 @@ const ADMIN_LINKS = [
 
 export function AdminLayout() {
   const [sidebarOpen, setSidebarOpen] = useState(false);
-  const { user, signOut } = useAuth();
+  const { user, profile, signOut } = useAuth();
   const { showToast } = useToast();
+  const displayLabel = profile?.displayName ?? user?.displayName ?? 'Admin';
 
   const handleSignOut = async () => {
     try {
@@ -133,11 +135,24 @@ export function AdminLayout() {
             </span>
           </div>
           <div className="flex items-center gap-2.5">
-            {user?.email && (
-              <span className="hidden text-xs text-[var(--text-secondary)] sm:inline">
-                {user.email}
-              </span>
-            )}
+            <Link
+              to="/admin/settings"
+              aria-label="Admin profile and settings"
+              className="inline-flex items-center gap-2 rounded-lg px-1.5 py-1 transition hover:bg-[var(--glass-bg)]"
+            >
+              <AvatarImage
+                src={profile?.photoUrl ?? null}
+                displayName={displayLabel}
+                alt={`${displayLabel} avatar`}
+                size="sm"
+                variant="circle"
+              />
+              {user?.email && (
+                <span className="hidden max-w-[180px] truncate text-xs text-[var(--text-secondary)] sm:inline">
+                  {user.email}
+                </span>
+              )}
+            </Link>
             <button
               type="button"
               onClick={handleSignOut}

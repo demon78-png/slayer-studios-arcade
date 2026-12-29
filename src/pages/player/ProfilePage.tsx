@@ -3,7 +3,10 @@ import { Link } from 'react-router-dom';
 import { Award, ExternalLink, Globe, Loader2, Lock, Save, ShieldCheck, User } from 'lucide-react';
 import { useAuth } from '../../app/providers/AuthProvider';
 import { useToast } from '../../app/providers/ToastProvider';
+import { ProfilePicturePicker } from '../../components/media/ProfilePicturePicker';
+import { AvatarImage } from '../../components/ui/AvatarImage';
 import {
+  httpsUrlSchema,
   MAX_BIO_LENGTH,
   MAX_DISPLAY_NAME_LENGTH,
   MAX_FEATURED_ACHIEVEMENTS,
@@ -12,6 +15,8 @@ import {
 } from '../../lib/firebase/validation';
 import {
   fetchPublicProfile,
+  isAvatarConcurrencyConflictError,
+  updatePlayerAvatarAtomic,
   updatePublicProfile,
 } from '../../services/player/playerService';
 import { filterFeaturedAchievements } from '../../services/progression/progressionEngine';
@@ -22,14 +27,15 @@ import {
 import type { AchievementDefinition, AchievementUnlockRecord } from '../../types/progression';
 
 export function ProfilePage() {
-  const { user, profile, authReady } = useAuth();
+  const { user, profile, authReady, refreshProfile } = useAuth();
   const { showToast } = useToast();
 
   const uid = user?.uid ?? null;
 
   const [displayName, setDisplayName] = useState('');
   const [bio, setBio] = useState('');
-  const [avatarUrl, setAvatarUrl] = useState('');
+  const [avatarUrl, setAvatarUrl] = useState<string | null>(null);
+  const [avatarPublicId, setAvatarPublicId] = useState<string | null>(null);
   const [bannerUrl, setBannerUrl] = useState('');
   const [isPublic, setIsPublic] = useState(false);
   const [featuredAchievementIds, setFeaturedAchievementIds] = useState<string[]>([]);
@@ -52,7 +58,10 @@ export function ProfilePage() {
         if (!active) return;
         setDisplayName(pub?.displayName ?? profile?.displayName ?? user?.displayName ?? '');
         setBio(pub?.bio ?? '');
-        setAvatarUrl(pub?.avatarUrl ?? '');
+        setAvatarUrl(pub ? (pub.avatarUrl ?? null) : (profile?.photoUrl ?? null));
+        setAvatarPublicId(
+          pub ? (pub.profilePicturePublicId ?? null) : (profile?.profilePicturePublicId ?? null),
+        );
         setBannerUrl(pub?.bannerUrl ?? '');
         setIsPublic(Boolean(pub?.isPublic));
         setUnlockedAchievements(unlocks);
@@ -107,7 +116,6 @@ export function ProfilePage() {
     const candidate = {
       displayName: displayName.trim(),
       bio: bio.trim() || null,
-      avatarUrl: avatarUrl.trim() || null,
       bannerUrl: bannerUrl.trim() || null,
       isPublic,
       featuredAchievementIds: safeFeatured,
@@ -124,7 +132,6 @@ export function ProfilePage() {
       await updatePublicProfile(uid, {
         displayName: parsed.data.displayName,
         bio: parsed.data.bio ?? null,
-        avatarUrl: parsed.data.avatarUrl ?? null,
         bannerUrl: parsed.data.bannerUrl ?? null,
         isPublic: parsed.data.isPublic,
         featuredAchievementIds: parsed.data.featuredAchievementIds,
@@ -171,18 +178,15 @@ export function ProfilePage() {
 
       {/* Live Preview Card */}
       <div className="glass-panel overflow-hidden rounded-3xl">
-        <div
-          className="relative h-28 w-full bg-gradient-to-r from-[#6c5ce7] to-[#00cec9] sm:h-36"
-          style={
-            bannerUrl.trim().startsWith('https://')
-              ? {
-                  backgroundImage: `url(${bannerUrl.trim()})`,
-                  backgroundSize: 'cover',
-                  backgroundPosition: 'center',
-                }
-              : undefined
-          }
-        >
+        <div className="relative h-28 w-full overflow-hidden bg-gradient-to-r from-[#6c5ce7] to-[#00cec9] sm:h-36">
+          {httpsUrlSchema.safeParse(bannerUrl.trim()).success && (
+            <img
+              src={bannerUrl.trim()}
+              alt="Profile banner preview"
+              referrerPolicy="no-referrer"
+              className="h-full w-full object-cover"
+            />
+          )}
           <div aria-hidden="true" className="absolute inset-0 bg-black/25" />
           <span className="absolute top-3 right-3 inline-flex items-center gap-1.5 rounded-full bg-black/55 px-3 py-1 text-xs font-semibold text-white backdrop-blur-sm">
             {isPublic ? (
@@ -199,17 +203,12 @@ export function ProfilePage() {
           </span>
         </div>
         <div className="flex items-start gap-4 p-5 sm:p-6">
-          <div className="flex h-16 w-16 shrink-0 items-center justify-center overflow-hidden rounded-2xl border border-[var(--glass-border)] bg-[var(--surface-elevated)] text-xl font-black text-[var(--accent)]">
-            {avatarUrl.trim().startsWith('https://') ? (
-              <img
-                src={avatarUrl.trim()}
-                alt={`${displayName || 'Player'} avatar preview`}
-                className="h-full w-full object-cover"
-              />
-            ) : (
-              (displayName.trim()[0] ?? 'P').toUpperCase()
-            )}
-          </div>
+          <AvatarImage
+            src={avatarUrl}
+            displayName={displayName.trim() || 'Player'}
+            size="lg"
+            variant="rounded"
+          />
           <div className="min-w-0">
             <h2 className="truncate text-lg font-bold text-[var(--text-main)]">
               {displayName.trim() || 'Slayer Player'}
@@ -220,6 +219,45 @@ export function ProfilePage() {
           </div>
         </div>
       </div>
+
+      {/* Synchronized Avatar Picker */}
+      <ProfilePicturePicker
+        uid={uid}
+        displayName={displayName.trim() || profile?.displayName || 'Player'}
+        currentAvatarUrl={avatarUrl}
+        currentPublicId={avatarPublicId}
+        title="Profile Picture"
+        commitAvatar={async (next) => {
+          if (!uid) throw new Error('Not signed in.');
+          try {
+            return await updatePlayerAvatarAtomic(uid, {
+              ...next,
+              expectedPreviousPublicId: avatarPublicId ?? null,
+              expectedPreviousAvatarUrl: avatarUrl ?? null,
+            });
+          } catch (error) {
+            if (isAvatarConcurrencyConflictError(error)) {
+              void Promise.all([fetchPublicProfile(uid), refreshProfile()]).then(([pub]) => {
+                if (pub) {
+                  setAvatarUrl(pub.avatarUrl ?? null);
+                  setAvatarPublicId(pub.profilePicturePublicId ?? null);
+                }
+              });
+            }
+            throw error;
+          }
+        }}
+        onAvatarChanged={async (next) => {
+          setAvatarUrl(next.avatarUrl);
+          setAvatarPublicId(next.profilePicturePublicId);
+          await refreshProfile();
+          showToast(
+            next.avatarUrl ? 'Profile picture updated.' : 'Profile picture removed.',
+            'success',
+            'Avatar Saved',
+          );
+        }}
+      />
 
       {/* Edit Form */}
       <form onSubmit={handleSubmit} className="glass-panel space-y-5 rounded-3xl p-6 sm:p-8">
@@ -268,36 +306,19 @@ export function ProfilePage() {
           </p>
         </div>
 
-        <div className="grid grid-cols-1 gap-5 sm:grid-cols-2">
-          <div>
-            <label htmlFor="profile-avatar-url" className="block text-sm font-semibold text-[var(--text-main)]">
-              Avatar URL (HTTPS optional)
-            </label>
-            <input
-              id="profile-avatar-url"
-              type="url"
-              maxLength={MAX_URL_LENGTH}
-              value={avatarUrl}
-              onChange={(event) => setAvatarUrl(event.target.value)}
-              placeholder="https://..."
-              className="mt-1.5 w-full rounded-xl border border-[var(--glass-border)] bg-[var(--surface-elevated)] px-4 py-2.5 text-sm text-[var(--text-main)] placeholder:text-[var(--text-secondary)] focus:border-[var(--accent)] focus:outline-none"
-            />
-          </div>
-
-          <div>
-            <label htmlFor="profile-banner-url" className="block text-sm font-semibold text-[var(--text-main)]">
-              Banner URL (HTTPS optional)
-            </label>
-            <input
-              id="profile-banner-url"
-              type="url"
-              maxLength={MAX_URL_LENGTH}
-              value={bannerUrl}
-              onChange={(event) => setBannerUrl(event.target.value)}
-              placeholder="https://..."
-              className="mt-1.5 w-full rounded-xl border border-[var(--glass-border)] bg-[var(--surface-elevated)] px-4 py-2.5 text-sm text-[var(--text-main)] placeholder:text-[var(--text-secondary)] focus:border-[var(--accent)] focus:outline-none"
-            />
-          </div>
+        <div>
+          <label htmlFor="profile-banner-url" className="block text-sm font-semibold text-[var(--text-main)]">
+            Banner URL (HTTPS optional)
+          </label>
+          <input
+            id="profile-banner-url"
+            type="url"
+            maxLength={MAX_URL_LENGTH}
+            value={bannerUrl}
+            onChange={(event) => setBannerUrl(event.target.value)}
+            placeholder="https://..."
+            className="mt-1.5 w-full rounded-xl border border-[var(--glass-border)] bg-[var(--surface-elevated)] px-4 py-2.5 text-sm text-[var(--text-main)] placeholder:text-[var(--text-secondary)] focus:border-[var(--accent)] focus:outline-none"
+          />
         </div>
 
         <div className="flex items-start justify-between gap-4 rounded-2xl border border-[var(--glass-border)] bg-[var(--surface-elevated)] p-4">

@@ -16,6 +16,7 @@ import {
 import { useAuth } from '../providers/AuthProvider';
 import { useToast } from '../providers/ToastProvider';
 import { ThemeToggle } from '../../components/ui/ThemeToggle';
+import { AvatarImage } from '../../components/ui/AvatarImage';
 
 const PLAYER_LINKS = [
   { to: '/dashboard', label: 'Dashboard', icon: LayoutDashboard, end: true },
@@ -55,9 +56,22 @@ export function PlayerLayout() {
             <span className="gradient-text">Slayer Arcade</span>
           </Link>
           <div className="flex items-center gap-2.5">
-            <span className="hidden text-xs font-medium text-[var(--text-secondary)] md:inline">
-              {displayLabel}
-            </span>
+            <Link
+              to="/profile"
+              aria-label="Player profile"
+              className="inline-flex items-center gap-2 rounded-lg px-1.5 py-1 transition hover:bg-[var(--glass-bg)]"
+            >
+              <AvatarImage
+                src={profile?.photoUrl ?? null}
+                displayName={displayLabel}
+                alt={`${displayLabel} avatar`}
+                size="sm"
+                variant="circle"
+              />
+              <span className="hidden max-w-[140px] truncate text-xs font-medium text-[var(--text-secondary)] md:inline">
+                {displayLabel}
+              </span>
+            </Link>
             {isAdmin && (
               <Link
                 to="/admin"

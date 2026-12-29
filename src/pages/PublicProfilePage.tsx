@@ -1,7 +1,8 @@
 import { useEffect, useState } from 'react';
 import { Link, useParams } from 'react-router-dom';
-import { ArrowLeft, Award, Globe, Loader2, Lock, User } from 'lucide-react';
+import { ArrowLeft, Award, Globe, Loader2, Lock } from 'lucide-react';
 import { useAuth } from '../app/providers/AuthProvider';
+import { AvatarImage, isSafeAvatarSrc } from '../components/ui/AvatarImage';
 import { STARTER_ACHIEVEMENTS } from '../data/achievements';
 import { fetchPublicProfile } from '../services/player/playerService';
 import type { PublicPlayerProfile } from '../types/auth';
@@ -83,18 +84,17 @@ export function PublicProfilePage() {
       </Link>
 
       <div className="glass-panel overflow-hidden rounded-3xl">
-        <div
-          className="relative h-36 w-full bg-gradient-to-r from-[#6c5ce7] to-[#00cec9] sm:h-48"
-          style={
-            profile.bannerUrl
-              ? {
-                  backgroundImage: `url(${profile.bannerUrl})`,
-                  backgroundSize: 'cover',
-                  backgroundPosition: 'center',
-                }
-              : undefined
-          }
-        >
+        <div className="relative h-36 w-full overflow-hidden bg-gradient-to-r from-[#6c5ce7] to-[#00cec9] sm:h-48">
+          {isSafeAvatarSrc(profile.bannerUrl) && (
+            <img
+              src={profile.bannerUrl}
+              alt={`${profile.displayName} banner`}
+              loading="lazy"
+              decoding="async"
+              referrerPolicy="no-referrer"
+              className="absolute inset-0 h-full w-full object-cover"
+            />
+          )}
           <div aria-hidden="true" className="absolute inset-0 bg-black/25" />
           <span className="absolute top-4 right-4 inline-flex items-center gap-1.5 rounded-full bg-black/55 px-3 py-1 text-xs font-semibold text-white backdrop-blur-sm">
             {profile.isPublic ? (
@@ -113,17 +113,13 @@ export function PublicProfilePage() {
 
         <div className="flex flex-col gap-5 p-6 sm:flex-row sm:items-start sm:justify-between sm:p-8">
           <div className="flex items-start gap-4">
-            <div className="flex h-20 w-20 shrink-0 items-center justify-center overflow-hidden rounded-2xl border border-[var(--glass-border)] bg-[var(--surface-elevated)] text-2xl font-black text-[var(--accent)]">
-              {profile.avatarUrl ? (
-                <img
-                  src={profile.avatarUrl}
-                  alt={`${profile.displayName} avatar`}
-                  className="h-full w-full object-cover"
-                />
-              ) : (
-                <User className="h-9 w-9" aria-hidden="true" />
-              )}
-            </div>
+            <AvatarImage
+              src={profile.avatarUrl ?? null}
+              displayName={profile.displayName}
+              alt={`${profile.displayName} avatar`}
+              size="xl"
+              variant="rounded"
+            />
             <div>
               <h1 className="text-2xl font-black text-[var(--text-main)]">{profile.displayName}</h1>
               <p className="mt-2 max-w-lg text-sm leading-relaxed text-[var(--text-secondary)]">

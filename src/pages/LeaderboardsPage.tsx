@@ -7,8 +7,8 @@ import {
   Loader2,
   ShieldCheck,
   Trophy,
-  User,
 } from 'lucide-react';
+import { AvatarImage } from '../components/ui/AvatarImage';
 import { SLAYER_CATALOG } from '../data/catalog';
 import {
   getCurrentPeriodKeys,
@@ -268,17 +268,13 @@ export function LeaderboardsPage() {
                         to={`/players/${entry.userId}`}
                         className="inline-flex items-center gap-2.5 font-semibold text-[var(--text-main)] hover:text-[var(--accent)]"
                       >
-                        <span className="flex h-8 w-8 shrink-0 items-center justify-center overflow-hidden rounded-full border border-[var(--glass-border)] bg-[var(--surface-elevated)]">
-                          {entry.avatarUrl ? (
-                            <img
-                              src={entry.avatarUrl}
-                              alt={`${entry.displayName} avatar`}
-                              className="h-full w-full object-cover"
-                            />
-                          ) : (
-                            <User className="h-4 w-4 text-[var(--text-secondary)]" aria-hidden="true" />
-                          )}
-                        </span>
+                        <AvatarImage
+                          src={entry.avatarUrl ?? null}
+                          displayName={entry.displayName}
+                          alt={`${entry.displayName} avatar`}
+                          size="sm"
+                          variant="circle"
+                        />
                         <span>{entry.displayName}</span>
                       </Link>
                     </td>

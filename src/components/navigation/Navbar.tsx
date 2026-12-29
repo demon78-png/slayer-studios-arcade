@@ -5,7 +5,6 @@ import {
   Compass,
   Gamepad2,
   Home,
-  LayoutDashboard,
   LogIn,
   LogOut,
   Megaphone,
@@ -18,6 +17,7 @@ import { useAuth } from '../../app/providers/AuthProvider';
 import { useToast } from '../../app/providers/ToastProvider';
 import { PWAInstallButton } from '../ui/PWAInstallButton';
 import { ThemeToggle } from '../ui/ThemeToggle';
+import { AvatarImage } from '../ui/AvatarImage';
 
 const NAV_ITEMS = [
   { to: '/', label: 'Home', icon: Home, end: true },
@@ -107,9 +107,15 @@ export function Navbar() {
               )}
               <Link
                 to="/dashboard"
-                className="inline-flex items-center gap-2 rounded-full border border-[var(--glass-border)] bg-[var(--glass-bg)] px-3.5 py-2 text-sm font-semibold text-[var(--text-main)] transition hover:border-[var(--accent)] hover:text-[var(--accent)]"
+                className="inline-flex items-center gap-2 rounded-full border border-[var(--glass-border)] bg-[var(--glass-bg)] py-1.5 pr-3.5 pl-1.5 text-sm font-semibold text-[var(--text-main)] transition hover:border-[var(--accent)] hover:text-[var(--accent)]"
               >
-                <LayoutDashboard className="h-4 w-4" aria-hidden="true" />
+                <AvatarImage
+                  src={profile?.photoUrl ?? null}
+                  displayName={displayLabel}
+                  alt={`${displayLabel} avatar`}
+                  size="xs"
+                  variant="circle"
+                />
                 <span className="max-w-[120px] truncate">{displayLabel}</span>
               </Link>
               <button
@@ -179,10 +185,16 @@ export function Navbar() {
                   <Link
                     to="/dashboard"
                     onClick={() => setMobileOpen(false)}
-                    className="btn-gradient flex w-full items-center justify-center gap-2 rounded-full px-4 py-3 text-sm font-semibold"
+                    className="btn-gradient flex w-full items-center justify-center gap-2 rounded-full px-4 py-2.5 text-sm font-semibold"
                   >
-                    <LayoutDashboard className="h-4 w-4" aria-hidden="true" />
-                    <span>Dashboard ({displayLabel})</span>
+                    <AvatarImage
+                      src={profile?.photoUrl ?? null}
+                      displayName={displayLabel}
+                      alt={`${displayLabel} avatar`}
+                      size="xs"
+                      variant="circle"
+                    />
+                    <span className="truncate">Dashboard ({displayLabel})</span>
                   </Link>
                   {isAdmin && (
                     <Link

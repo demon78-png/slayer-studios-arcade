@@ -6,6 +6,7 @@ import {
   getDocs,
   limit,
   query,
+  runTransaction,
   serverTimestamp,
   setDoc,
   updateDoc,
@@ -23,6 +24,13 @@ import {
   publicProfileUpdateSchema,
   userPrivateUpdateSchema,
 } from '../../lib/firebase/validation';
+import {
+  AvatarConcurrencyConflictError,
+  AvatarUpdateNotFoundError,
+  executeAvatarUpdateInTransaction,
+  isAvatarConcurrencyConflictError,
+  type ExecuteAvatarTransactionResult,
+} from './avatarTransaction';
 import type {
   FavoriteRecord,
   NotificationRecord,
@@ -279,7 +287,7 @@ export async function fetchPublicProfile(uid: string): Promise<PublicPlayerProfi
 
 export interface UpdatePlayerSettingsInput {
   displayName: string;
-  photoUrl: string | null;
+  photoUrl?: string | null;
   themePreference: ThemePreference;
   personalizationOptIn: boolean;
   locale: string | null;
@@ -293,15 +301,18 @@ export async function updateUserPrivateSettings(
   const validated = userPrivateUpdateSchema.parse(input);
   const path = `users/${safeUid}`;
   const ref = doc(db, 'users', safeUid);
+  const payload: Record<string, unknown> = {
+    displayName: validated.displayName,
+    themePreference: validated.themePreference,
+    personalizationOptIn: validated.personalizationOptIn,
+    locale: validated.locale ?? null,
+    updatedAt: serverTimestamp(),
+  };
+  if (input.photoUrl !== undefined) {
+    payload.photoUrl = validated.photoUrl ?? null;
+  }
   try {
-    await updateDoc(ref, {
-      displayName: validated.displayName,
-      photoUrl: validated.photoUrl ?? null,
-      themePreference: validated.themePreference,
-      personalizationOptIn: validated.personalizationOptIn,
-      locale: validated.locale ?? null,
-      updatedAt: serverTimestamp(),
-    });
+    await updateDoc(ref, payload);
     const updated = await getDoc(ref);
     return updated.exists() ? (updated.data() as UserPrivateProfile) : null;
   } catch (error) {
@@ -312,7 +323,7 @@ export async function updateUserPrivateSettings(
 export interface UpdatePublicProfileInput {
   displayName: string;
   bio: string | null;
-  avatarUrl: string | null;
+  avatarUrl?: string | null;
   bannerUrl: string | null;
   isPublic: boolean;
   featuredAchievementIds?: string[];
@@ -326,16 +337,19 @@ export async function updatePublicProfile(
   const validated = publicProfileUpdateSchema.parse(input);
   const path = `publicProfiles/${safeUid}`;
   const ref = doc(db, 'publicProfiles', safeUid);
+  const payload: Record<string, unknown> = {
+    displayName: validated.displayName,
+    bio: validated.bio ?? null,
+    bannerUrl: validated.bannerUrl ?? null,
+    isPublic: validated.isPublic,
+    featuredAchievementIds: validated.featuredAchievementIds ?? [],
+    updatedAt: serverTimestamp(),
+  };
+  if (input.avatarUrl !== undefined) {
+    payload.avatarUrl = validated.avatarUrl ?? null;
+  }
   try {
-    await updateDoc(ref, {
-      displayName: validated.displayName,
-      bio: validated.bio ?? null,
-      avatarUrl: validated.avatarUrl ?? null,
-      bannerUrl: validated.bannerUrl ?? null,
-      isPublic: validated.isPublic,
-      featuredAchievementIds: validated.featuredAchievementIds ?? [],
-      updatedAt: serverTimestamp(),
-    });
+    await updateDoc(ref, payload);
     const updated = await getDoc(ref);
     return updated.exists() ? (updated.data() as PublicPlayerProfile) : null;
   } catch (error) {
@@ -343,42 +357,63 @@ export async function updatePublicProfile(
   }
 }
 
+export {
+  AvatarConcurrencyConflictError,
+  AvatarUpdateNotFoundError,
+  isAvatarConcurrencyConflictError,
+  type ExecuteAvatarTransactionResult,
+};
+
 export interface UpdatePlayerAvatarAtomicInput {
   avatarUrl: string | null;
   profilePicturePublicId?: string | null;
+  expectedPreviousPublicId: string | null;
+  expectedPreviousAvatarUrl?: string | null;
 }
 
 /**
  * Atomically updates both private users/{uid} and publicProfiles/{uid} avatar fields
- * using a single Firestore writeBatch without overwriting unrelated profile fields.
+ * using a Firestore runTransaction with compare-and-swap validation on
+ * expectedPreviousPublicId (and optional expectedPreviousAvatarUrl).
+ *
+ * NOTE: This provides client-side optimistic concurrency protection across tabs and
+ * devices; it is NOT a server-enforced rule against a modified client.
  */
 export async function updatePlayerAvatarAtomic(
   uid: string,
   input: UpdatePlayerAvatarAtomicInput,
-): Promise<void> {
+): Promise<ExecuteAvatarTransactionResult> {
   const safeUid = idSchema.parse(uid);
-  const validated = avatarAtomicUpdateSchema.parse(input);
-  const nextPublicId =
-    validated.avatarUrl === null ? null : (validated.profilePicturePublicId ?? null);
-  const nextUpdatedAt = validated.avatarUrl === null ? null : serverTimestamp();
+  const validated = avatarAtomicUpdateSchema.parse({
+    avatarUrl: input.avatarUrl,
+    profilePicturePublicId: input.profilePicturePublicId,
+  });
 
-  const batch = writeBatch(db);
-  batch.update(doc(db, 'users', safeUid), {
-    photoUrl: validated.avatarUrl,
-    profilePicturePublicId: nextPublicId,
-    profilePictureUpdatedAt: nextUpdatedAt,
-    updatedAt: serverTimestamp(),
-  });
-  batch.update(doc(db, 'publicProfiles', safeUid), {
-    avatarUrl: validated.avatarUrl,
-    profilePicturePublicId: nextPublicId,
-    profilePictureUpdatedAt: nextUpdatedAt,
-    updatedAt: serverTimestamp(),
-  });
+  const userRef = doc(db, 'users', safeUid);
+  const publicRef = doc(db, 'publicProfiles', safeUid);
 
   try {
-    await batch.commit();
+    return await runTransaction(db, (transaction) =>
+      executeAvatarUpdateInTransaction({
+        transaction,
+        userRef,
+        publicRef,
+        input: {
+          avatarUrl: validated.avatarUrl,
+          profilePicturePublicId: validated.profilePicturePublicId,
+          expectedPreviousPublicId: input.expectedPreviousPublicId,
+          expectedPreviousAvatarUrl: input.expectedPreviousAvatarUrl,
+        },
+        makeServerTimestamp: () => serverTimestamp(),
+      }),
+    );
   } catch (error) {
+    if (
+      error instanceof AvatarConcurrencyConflictError ||
+      error instanceof AvatarUpdateNotFoundError
+    ) {
+      throw error;
+    }
     handleFirestoreError(error, OperationType.WRITE, `users/${safeUid}+publicProfiles/${safeUid}`);
   }
 }
