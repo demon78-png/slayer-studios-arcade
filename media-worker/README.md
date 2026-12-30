@@ -9,6 +9,19 @@ Zero-budget Cloudflare Workers Free + D1 Free backend for signed Cloudinary Free
 - `AVATAR_UPLOAD_POLICY` defaults to `"admins_only"` so initial pilot avatar signing and verification require admin authorization.
 - `VITE_MEDIA_WORKER_URL` remains unset in the frontend.
 
+## Verification
+There is intentionally **no** `media-worker/package.json`. Running `npm test` inside `media-worker/` walks up to the root `package.json` and executes the main app suite (`vitest run src/`), **not** the Worker tests.
+
+Always run Worker checks from the **repository root** (and CI uses the same scripts):
+
+```bash
+npm run test:worker
+npm run typecheck:worker
+```
+
+- `npm run test:worker` runs `vitest run media-worker/` (`media-worker/mediaWorker.test.ts`, 23 tests).
+- `npm run typecheck:worker` runs strict standalone `tsc` across all `media-worker/src/*.ts` files and `media-worker/mediaWorker.test.ts` (root `npm run typecheck` only covers `src/`).
+
 ## Environment Isolation (`wrangler.toml`)
 - **`[env.staging]`**: Worker `slayer-arcade-media-worker-staging`, placeholder D1 `slayer-arcade-media-guard-staging`, quotas `20/5` uploads/day and `30/10` deletes/day, `UPLOADS_ENABLED = "false"`, `AVATAR_UPLOAD_POLICY = "admins_only"`.
 - **`[env.production]`**: Worker `slayer-arcade-media-worker-prod`, placeholder D1 `slayer-arcade-media-guard-prod`, quotas `100/10` uploads/day and `150/20` deletes/day, `UPLOADS_ENABLED = "false"`, `AVATAR_UPLOAD_POLICY = "admins_only"`.

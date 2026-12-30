@@ -12,7 +12,9 @@
     "preview": "vite preview --host 0.0.0.0 --port 3000",
     "typecheck": "tsc --noEmit",
     "lint": "tsc --noEmit && node --check server.js",
-    "test": "vitest run src/"
+    "test": "vitest run src/",
+    "test:worker": "vitest run media-worker/",
+    "typecheck:worker": "tsc --ignoreConfig --noEmit --strict --skipLibCheck --noUncheckedIndexedAccess --module ESNext --moduleResolution bundler --target ES2022 --types node media-worker/src/index.ts media-worker/src/config.ts media-worker/src/firestoreRefs.ts media-worker/src/router.ts media-worker/src/cloudinary.ts media-worker/src/firebaseAuth.ts media-worker/src/rateLimit.ts media-worker/src/types.ts media-worker/mediaWorker.test.ts"
   },
   "dependencies": {
     "@firebase/eslint-plugin-security-rules": "^0.0.2",

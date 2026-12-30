@@ -43,19 +43,7 @@ jobs:
         run: npm ci
 
       - name: Run Media Worker unit & security tests
-        run: npx vitest run media-worker/
+        run: npm run test:worker
 
       - name: Strict Media Worker TypeScript check
-        run: >
-          npx tsc --ignoreConfig --noEmit --strict --skipLibCheck
-          --noUncheckedIndexedAccess --module ESNext
-          --moduleResolution bundler --target ES2022 --types node
-          media-worker/src/index.ts
-          media-worker/src/config.ts
-          media-worker/src/firestoreRefs.ts
-          media-worker/src/router.ts
-          media-worker/src/cloudinary.ts
-          media-worker/src/firebaseAuth.ts
-          media-worker/src/rateLimit.ts
-          media-worker/src/types.ts
-          media-worker/mediaWorker.test.ts
+        run: npm run typecheck:worker
