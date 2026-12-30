@@ -2,20 +2,63 @@ name = "slayer-arcade-media-worker"
 main = "src/index.ts"
 compatibility_date = "2026-12-01"
 
-# Zero-budget fail-safe defaults:
-# - No secrets committed here (set via `wrangler secret put` in M11.3+ after approval).
-# - UPLOADS_ENABLED defaults to "false" so fresh/misconfigured deploys fail closed.
+# Safe, non-production fail-closed top-level defaults:
+# - No secrets committed here (set per environment via `wrangler secret put --env <env>`).
+# - No active D1 database_id configured yet (provisioned separately in Phase 4+).
+# - UPLOADS_ENABLED defaults to "false" and AVATAR_UPLOAD_POLICY defaults to "admins_only".
 [vars]
 FIREBASE_PROJECT_ID = "slayer-studio-arcade"
 ALLOWED_ORIGINS = "https://demon78-png.github.io"
 UPLOADS_ENABLED = "false"
+AVATAR_UPLOAD_POLICY = "admins_only"
+MAX_GLOBAL_DAILY_UPLOADS = "20"
+MAX_USER_DAILY_UPLOADS = "5"
+MAX_GLOBAL_DAILY_DELETES = "30"
+MAX_USER_DAILY_DELETES = "10"
+
+# ---------------------------------------------------------------------------
+# Staging environment (isolated Worker name, D1 database, and Worker secrets).
+# Note: Shared Firebase Auth/Firestore project (slayer-studio-arcade) and
+# GitHub Pages origin unless a dedicated staging Firebase/origin is provisioned.
+# ---------------------------------------------------------------------------
+[env.staging]
+name = "slayer-arcade-media-worker-staging"
+
+[env.staging.vars]
+FIREBASE_PROJECT_ID = "slayer-studio-arcade"
+ALLOWED_ORIGINS = "https://demon78-png.github.io"
+UPLOADS_ENABLED = "false"
+AVATAR_UPLOAD_POLICY = "admins_only"
+MAX_GLOBAL_DAILY_UPLOADS = "20"
+MAX_USER_DAILY_UPLOADS = "5"
+MAX_GLOBAL_DAILY_DELETES = "30"
+MAX_USER_DAILY_DELETES = "10"
+
+# Uncomment after explicit approval and staging D1 creation in Phase 4:
+# [[env.staging.d1_databases]]
+# binding = "MEDIA_DB"
+# database_name = "slayer-arcade-media-guard-staging"
+# database_id = "<replace-with-staging-d1-id>"
+
+# ---------------------------------------------------------------------------
+# Production environment (isolated Worker name, D1 database, and Worker secrets).
+# Keep UPLOADS_ENABLED = "false" until Phase 7 approval.
+# ---------------------------------------------------------------------------
+[env.production]
+name = "slayer-arcade-media-worker-prod"
+
+[env.production.vars]
+FIREBASE_PROJECT_ID = "slayer-studio-arcade"
+ALLOWED_ORIGINS = "https://demon78-png.github.io"
+UPLOADS_ENABLED = "false"
+AVATAR_UPLOAD_POLICY = "admins_only"
 MAX_GLOBAL_DAILY_UPLOADS = "100"
 MAX_USER_DAILY_UPLOADS = "10"
 MAX_GLOBAL_DAILY_DELETES = "150"
 MAX_USER_DAILY_DELETES = "20"
 
-# Bind a Cloudflare D1 Free database after explicit approval in a later step:
-# [[d1_databases]]
+# Uncomment after explicit approval and production D1 creation in Phase 6:
+# [[env.production.d1_databases]]
 # binding = "MEDIA_DB"
-# database_name = "slayer-arcade-media-guard"
-# database_id = "<replace-after-wrangler-d1-create>"
+# database_name = "slayer-arcade-media-guard-prod"
+# database_id = "<replace-with-production-d1-id>"

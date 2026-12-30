@@ -1,4 +1,5 @@
 export type MediaPurpose = 'avatar' | 'banner' | 'game_cover' | 'game_screenshot';
+export type AvatarUploadPolicy = 'admins_only' | 'verified_users';
 
 export interface D1PreparedStatementLike {
   bind(...values: unknown[]): D1PreparedStatementLike;
@@ -14,6 +15,7 @@ export interface MediaWorkerEnv {
   FIREBASE_PROJECT_ID: string;
   ALLOWED_ORIGINS: string;
   UPLOADS_ENABLED: string;
+  AVATAR_UPLOAD_POLICY?: string;
   CLOUDINARY_CLOUD_NAME: string;
   CLOUDINARY_API_KEY: string;
   CLOUDINARY_API_SECRET: string;
@@ -58,7 +60,4 @@ export interface DeleteMediaRequest {
 
 export interface VerifyUploadRequest {
   publicId: string;
-  secureUrl: string;
-  bytes: number;
-  format: string;
 }

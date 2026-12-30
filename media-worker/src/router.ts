@@ -11,12 +11,13 @@ import {
   isValidCloudinaryPublicId,
   MAX_IMAGE_BYTES,
 } from './cloudinary';
-import { checkIsAdmin, verifyFirebaseIdToken } from './firebaseAuth';
+import { parseAllowedOrigins, validateWorkerConfig } from './config';
+import { checkIsAdminDetailed, verifyFirebaseIdToken } from './firebaseAuth';
+import { checkActiveMediaReferences } from './firestoreRefs';
 import {
   consumeDailyQuota,
   consumeUploadNonce,
   getUploadNonce,
-  parsePositiveInt,
   recordMediaAudit,
   releaseDailyQuota,
   releaseUploadNonceClaim,
@@ -24,6 +25,8 @@ import {
   utcDayKey,
 } from './rateLimit';
 import type { MediaPurpose, MediaWorkerEnv } from './types';
+
+export { parseAllowedOrigins };
 
 const VALID_PURPOSES: ReadonlySet<string> = new Set<MediaPurpose>([
   'avatar',
@@ -38,34 +41,31 @@ const ADMIN_PURPOSES: ReadonlySet<MediaPurpose> = new Set<MediaPurpose>([
   'game_screenshot',
 ]);
 
-const LOCAL_DEV_HOSTS = new Set(['localhost', '127.0.0.1']);
 export const MAX_REQUEST_BODY_BYTES = 4096;
 
 export interface RouterDeps {
   fetchImpl?: typeof fetch;
   getJwk?: (kid: string) => Promise<JsonWebKey | null>;
   nowMs?: () => number;
+  jwkTimeoutMs?: number;
+  firestoreTimeoutMs?: number;
+  cloudinaryMetadataTimeoutMs?: number;
+  cloudinaryDestroyTimeoutMs?: number;
+  onDiagnostic?: (event: { event: string; operation: string; code: string }) => void;
 }
 
-export function parseAllowedOrigins(raw: string): Set<string> {
-  const allowed = new Set<string>();
-  for (const part of raw.split(',')) {
-    const trimmed = part.trim();
-    if (!trimmed || trimmed.includes('*')) {
-      continue;
-    }
-    try {
-      const parsed = new URL(trimmed);
-      const isLocalHttp =
-        parsed.protocol === 'http:' && LOCAL_DEV_HOSTS.has(parsed.hostname);
-      if (parsed.protocol === 'https:' || isLocalHttp) {
-        allowed.add(parsed.origin);
-      }
-    } catch {
-      // Ignore malformed entries.
-    }
+function emitDiagnostic(
+  deps: RouterDeps,
+  event: string,
+  operation: string,
+  code: string,
+): void {
+  const payload = { event, operation, code };
+  if (deps.onDiagnostic) {
+    deps.onDiagnostic(payload);
+    return;
   }
-  return allowed;
+  console.error(JSON.stringify(payload));
 }
 
 function buildCorsHeaders(allowedOrigin: string | null): Record<string, string> {
@@ -106,22 +106,41 @@ function hasOnlyKeys(obj: Record<string, unknown>, allowed: readonly string[]): 
   return Object.keys(obj).every((k) => allowedSet.has(k));
 }
 
-function hasCloudinaryConfig(env: MediaWorkerEnv): boolean {
-  return Boolean(
-    env.CLOUDINARY_CLOUD_NAME?.trim() &&
-      env.CLOUDINARY_API_KEY?.trim() &&
-      env.CLOUDINARY_API_SECRET?.trim() &&
-      env.MEDIA_DB,
-  );
-}
-
 function isTransientCloudinaryReason(reason: string): boolean {
   return (
+    reason === 'timeout' ||
     reason === 'network_error' ||
     reason === 'cloudinary_408' ||
     reason === 'cloudinary_429' ||
     /^cloudinary_5\d\d$/.test(reason)
   );
+}
+
+async function runD1Required<T>(
+  deps: RouterDeps,
+  operation: string,
+  fn: () => Promise<T>,
+): Promise<{ ok: true; value: T } | { ok: false }> {
+  try {
+    return { ok: true, value: await fn() };
+  } catch {
+    emitDiagnostic(deps, 'd1_error', operation, 'database_unavailable');
+    return { ok: false };
+  }
+}
+
+async function runD1BestEffort(
+  deps: RouterDeps,
+  operation: string,
+  fn: () => Promise<unknown>,
+): Promise<boolean> {
+  try {
+    await fn();
+    return true;
+  } catch {
+    emitDiagnostic(deps, 'd1_error', operation, 'best_effort_failed');
+    return false;
+  }
 }
 
 async function readBoundedJsonBody(
@@ -204,43 +223,58 @@ export async function handleMediaRequest(
     );
   }
 
-  if (originHeader && !matchedOrigin) {
-    return jsonResponse({ error: 'Origin not allowed.' }, 403, null);
-  }
+  const isMediaRoute =
+    url.pathname === '/media/sign-upload' ||
+    url.pathname === '/media/verify-upload' ||
+    url.pathname === '/media/delete';
 
   if (request.method !== 'POST') {
+    if (originHeader && !matchedOrigin) {
+      return jsonResponse({ error: 'Origin not allowed.' }, 403, null);
+    }
     return jsonResponse({ error: 'Method not allowed.' }, 405, matchedOrigin);
+  }
+
+  if (!isMediaRoute) {
+    if (originHeader && !matchedOrigin) {
+      return jsonResponse({ error: 'Origin not allowed.' }, 403, null);
+    }
+    return jsonResponse({ error: 'Not found.' }, 404, matchedOrigin);
+  }
+
+  if (env.UPLOADS_ENABLED !== 'true') {
+    if (originHeader && !matchedOrigin && allowedOrigins.size > 0) {
+      return jsonResponse({ error: 'Origin not allowed.' }, 403, null);
+    }
+    return jsonResponse(
+      { error: 'Media operations are temporarily disabled.' },
+      503,
+      matchedOrigin,
+    );
+  }
+
+  const configResult = validateWorkerConfig(env);
+  if (!configResult.ok) {
+    emitDiagnostic(deps, 'config_invalid', url.pathname, configResult.reason);
+    return jsonResponse({ error: 'Media backend is not configured.' }, 503, matchedOrigin);
+  }
+  const config = configResult.config;
+
+  if (originHeader && !matchedOrigin) {
+    return jsonResponse({ error: 'Origin not allowed.' }, 403, null);
   }
 
   const nowMs = deps.nowMs ? deps.nowMs() : Date.now();
   const nowSeconds = Math.floor(nowMs / 1000);
   const day = utcDayKey(nowMs);
 
-  if (
-    url.pathname === '/media/sign-upload' ||
-    url.pathname === '/media/verify-upload' ||
-    url.pathname === '/media/delete'
-  ) {
-    if (env.UPLOADS_ENABLED !== 'true') {
-      return jsonResponse(
-        { error: 'Media operations are temporarily disabled.' },
-        503,
-        matchedOrigin,
-      );
-    }
-    if (!hasCloudinaryConfig(env)) {
-      return jsonResponse({ error: 'Media backend is not configured.' }, 503, matchedOrigin);
-    }
-  } else {
-    return jsonResponse({ error: 'Not found.' }, 404, matchedOrigin);
-  }
-
   const authResult = await verifyFirebaseIdToken({
     authorizationHeader: request.headers.get('Authorization'),
-    projectId: env.FIREBASE_PROJECT_ID,
+    projectId: config.firebaseProjectId,
     nowSeconds,
     getJwk: deps.getJwk,
     fetchImpl: deps.fetchImpl,
+    jwkTimeoutMs: deps.jwkTimeoutMs,
   });
   if (!authResult.ok) {
     return jsonResponse({ error: authResult.error }, authResult.status, matchedOrigin);
@@ -255,6 +289,30 @@ export async function handleMediaRequest(
   if (!isPlainObject(body)) {
     return jsonResponse({ error: 'Request body must be a JSON object.' }, 400, matchedOrigin);
   }
+
+  const requireAdminOrError = async (
+    purposeLabel: string,
+    deniedMessage: string,
+  ): Promise<Response | null> => {
+    const adminCheck = await checkIsAdminDetailed(
+      user,
+      config.firebaseProjectId,
+      deps.fetchImpl,
+      deps.firestoreTimeoutMs,
+    );
+    if (!adminCheck.ok) {
+      emitDiagnostic(deps, 'admin_check_failed', purposeLabel, adminCheck.reason);
+      return jsonResponse(
+        { error: 'Authorization service is temporarily unavailable.' },
+        503,
+        matchedOrigin,
+      );
+    }
+    if (!adminCheck.isAdmin) {
+      return jsonResponse({ error: deniedMessage }, 403, matchedOrigin);
+    }
+    return null;
+  };
 
   if (url.pathname === '/media/sign-upload') {
     if (!hasOnlyKeys(body, ['purpose', 'gameId', 'contentType', 'byteSize'])) {
@@ -299,24 +357,36 @@ export async function handleMediaRequest(
     }
 
     if (ADMIN_PURPOSES.has(typedPurpose)) {
-      const isAdmin = await checkIsAdmin(user, env.FIREBASE_PROJECT_ID, deps.fetchImpl);
-      if (!isAdmin) {
-        return jsonResponse({ error: 'Admin permission required.' }, 403, matchedOrigin);
-      }
+      const denied = await requireAdminOrError('sign_admin_media', 'Admin permission required.');
+      if (denied) return denied;
+    } else if (typedPurpose === 'avatar' && config.avatarUploadPolicy === 'admins_only') {
+      const denied = await requireAdminOrError(
+        'sign_avatar_pilot',
+        'Avatar uploads are currently restricted to administrators during the pilot.',
+      );
+      if (denied) return denied;
     }
 
-    const userLimit = parsePositiveInt(env.MAX_USER_DAILY_UPLOADS, 10);
-    const globalLimit = parsePositiveInt(env.MAX_GLOBAL_DAILY_UPLOADS, 100);
-
     const userBucketKey = `upload:user:${user.uid}:${day}`;
-    const userOk = await consumeDailyQuota({
-      db: env.MEDIA_DB,
-      bucketKey: userBucketKey,
-      dayUtc: day,
-      limit: userLimit,
-      nowMs,
-    });
-    if (!userOk) {
+    const globalBucketKey = `upload:global:${day}`;
+
+    const userQuotaRes = await runD1Required(deps, 'consume_upload_user_quota', () =>
+      consumeDailyQuota({
+        db: config.mediaDb,
+        bucketKey: userBucketKey,
+        dayUtc: day,
+        limit: config.quotas.maxUserDailyUploads,
+        nowMs,
+      }),
+    );
+    if (!userQuotaRes.ok) {
+      return jsonResponse(
+        { error: 'Media service is temporarily unavailable.' },
+        503,
+        matchedOrigin,
+      );
+    }
+    if (!userQuotaRes.value) {
       return jsonResponse(
         { error: 'Daily upload limit reached for your account.' },
         429,
@@ -324,19 +394,29 @@ export async function handleMediaRequest(
       );
     }
 
-    const globalOk = await consumeDailyQuota({
-      db: env.MEDIA_DB,
-      bucketKey: `upload:global:${day}`,
-      dayUtc: day,
-      limit: globalLimit,
-      nowMs,
-    });
-    if (!globalOk) {
-      await releaseDailyQuota({
-        db: env.MEDIA_DB,
-        bucketKey: userBucketKey,
+    const globalQuotaRes = await runD1Required(deps, 'consume_upload_global_quota', () =>
+      consumeDailyQuota({
+        db: config.mediaDb,
+        bucketKey: globalBucketKey,
+        dayUtc: day,
+        limit: config.quotas.maxGlobalDailyUploads,
         nowMs,
-      });
+      }),
+    );
+    if (!globalQuotaRes.ok) {
+      await runD1BestEffort(deps, 'rollback_upload_user_quota', () =>
+        releaseDailyQuota({ db: config.mediaDb, bucketKey: userBucketKey, nowMs }),
+      );
+      return jsonResponse(
+        { error: 'Media service is temporarily unavailable.' },
+        503,
+        matchedOrigin,
+      );
+    }
+    if (!globalQuotaRes.value) {
+      await runD1BestEffort(deps, 'rollback_upload_user_quota', () =>
+        releaseDailyQuota({ db: config.mediaDb, bucketKey: userBucketKey, nowMs }),
+      );
       return jsonResponse(
         { error: 'Global free-tier daily upload cap reached. Existing images are unaffected.' },
         429,
@@ -350,29 +430,61 @@ export async function handleMediaRequest(
       gameId,
     });
     const signed = await buildSignedUploadParams({
-      cloudName: env.CLOUDINARY_CLOUD_NAME,
-      apiKey: env.CLOUDINARY_API_KEY,
-      apiSecret: env.CLOUDINARY_API_SECRET,
+      cloudName: config.cloudinaryCloudName,
+      apiKey: config.cloudinaryApiKey,
+      apiSecret: config.cloudinaryApiSecret,
       publicId,
       nowSeconds,
     });
-    await reserveUploadNonce({
-      db: env.MEDIA_DB,
-      publicId,
-      ownerUid: user.uid,
-      purpose: typedPurpose,
-      expiresAt: signed.expiresAt,
-      nowMs,
-    });
-    await recordMediaAudit({
-      db: env.MEDIA_DB,
-      actorUid: user.uid,
-      action: 'sign_upload',
-      purpose: typedPurpose,
-      publicId,
-      outcome: 'allowed',
-      nowMs,
-    });
+
+    const reserveRes = await runD1Required(deps, 'reserve_upload_nonce', () =>
+      reserveUploadNonce({
+        db: config.mediaDb,
+        publicId,
+        ownerUid: user.uid,
+        purpose: typedPurpose,
+        expiresAt: signed.expiresAt,
+        nowMs,
+      }),
+    );
+    if (!reserveRes.ok) {
+      await runD1BestEffort(deps, 'rollback_upload_user_quota', () =>
+        releaseDailyQuota({ db: config.mediaDb, bucketKey: userBucketKey, nowMs }),
+      );
+      await runD1BestEffort(deps, 'rollback_upload_global_quota', () =>
+        releaseDailyQuota({ db: config.mediaDb, bucketKey: globalBucketKey, nowMs }),
+      );
+      return jsonResponse(
+        { error: 'Media service is temporarily unavailable.' },
+        503,
+        matchedOrigin,
+      );
+    }
+
+    const auditRes = await runD1Required(deps, 'audit_sign_upload', () =>
+      recordMediaAudit({
+        db: config.mediaDb,
+        actorUid: user.uid,
+        action: 'sign_upload',
+        purpose: typedPurpose,
+        publicId,
+        outcome: 'allowed',
+        nowMs,
+      }),
+    );
+    if (!auditRes.ok) {
+      await runD1BestEffort(deps, 'rollback_upload_user_quota', () =>
+        releaseDailyQuota({ db: config.mediaDb, bucketKey: userBucketKey, nowMs }),
+      );
+      await runD1BestEffort(deps, 'rollback_upload_global_quota', () =>
+        releaseDailyQuota({ db: config.mediaDb, bucketKey: globalBucketKey, nowMs }),
+      );
+      return jsonResponse(
+        { error: 'Media service is temporarily unavailable.' },
+        503,
+        matchedOrigin,
+      );
+    }
 
     return jsonResponse({ ...signed }, 200, matchedOrigin);
   }
@@ -386,11 +498,21 @@ export async function handleMediaRequest(
       return jsonResponse({ error: 'Invalid publicId.' }, 400, matchedOrigin);
     }
 
-    const nonceRecord = await getUploadNonce({
-      db: env.MEDIA_DB,
-      publicId,
-      ownerUid: user.uid,
-    });
+    const nonceRes = await runD1Required(deps, 'get_upload_nonce', () =>
+      getUploadNonce({
+        db: config.mediaDb,
+        publicId,
+        ownerUid: user.uid,
+      }),
+    );
+    if (!nonceRes.ok) {
+      return jsonResponse(
+        { error: 'Media service is temporarily unavailable.' },
+        503,
+        matchedOrigin,
+      );
+    }
+    const nonceRecord = nonceRes.value;
     if (!nonceRecord || nonceRecord.consumed_at !== null || nonceRecord.expires_at < nowMs) {
       return jsonResponse(
         { error: 'Upload token is invalid, expired, already used, or owned by another user.' },
@@ -400,33 +522,94 @@ export async function handleMediaRequest(
     }
 
     if (ADMIN_PURPOSES.has(nonceRecord.purpose)) {
-      const stillAdmin = await checkIsAdmin(user, env.FIREBASE_PROJECT_ID, deps.fetchImpl);
-      if (!stillAdmin) {
-        await recordMediaAudit({
-          db: env.MEDIA_DB,
-          actorUid: user.uid,
-          action: 'reject_upload',
-          purpose: nonceRecord.purpose,
-          publicId,
-          outcome: 'denied',
-          detail: 'admin_permission_revoked_before_verify',
-          nowMs,
-        });
+      const adminCheck = await checkIsAdminDetailed(
+        user,
+        config.firebaseProjectId,
+        deps.fetchImpl,
+        deps.firestoreTimeoutMs,
+      );
+      if (!adminCheck.ok) {
+        emitDiagnostic(deps, 'admin_check_failed', 'verify_admin_media', adminCheck.reason);
+        return jsonResponse(
+          { error: 'Authorization service is temporarily unavailable.' },
+          503,
+          matchedOrigin,
+        );
+      }
+      if (!adminCheck.isAdmin) {
+        await runD1BestEffort(deps, 'audit_reject_verify_admin', () =>
+          recordMediaAudit({
+            db: config.mediaDb,
+            actorUid: user.uid,
+            action: 'reject_upload',
+            purpose: nonceRecord.purpose,
+            publicId,
+            outcome: 'denied',
+            detail: 'admin_permission_revoked_before_verify',
+            nowMs,
+          }),
+        );
         return jsonResponse(
           { error: 'Admin permission required to verify this media asset.' },
           403,
           matchedOrigin,
         );
       }
+    } else if (
+      nonceRecord.purpose === 'avatar' &&
+      config.avatarUploadPolicy === 'admins_only'
+    ) {
+      const adminCheck = await checkIsAdminDetailed(
+        user,
+        config.firebaseProjectId,
+        deps.fetchImpl,
+        deps.firestoreTimeoutMs,
+      );
+      if (!adminCheck.ok) {
+        emitDiagnostic(deps, 'admin_check_failed', 'verify_avatar_pilot', adminCheck.reason);
+        return jsonResponse(
+          { error: 'Authorization service is temporarily unavailable.' },
+          503,
+          matchedOrigin,
+        );
+      }
+      if (!adminCheck.isAdmin) {
+        await runD1BestEffort(deps, 'audit_reject_verify_pilot', () =>
+          recordMediaAudit({
+            db: config.mediaDb,
+            actorUid: user.uid,
+            action: 'reject_upload',
+            purpose: nonceRecord.purpose,
+            publicId,
+            outcome: 'denied',
+            detail: 'avatar_pilot_admin_only',
+            nowMs,
+          }),
+        );
+        return jsonResponse(
+          { error: 'Avatar uploads are currently restricted to administrators during the pilot.' },
+          403,
+          matchedOrigin,
+        );
+      }
     }
 
-    const consumed = await consumeUploadNonce({
-      db: env.MEDIA_DB,
-      publicId,
-      ownerUid: user.uid,
-      nowMs,
-    });
-    if (!consumed) {
+    const consumeRes = await runD1Required(deps, 'consume_upload_nonce', () =>
+      consumeUploadNonce({
+        db: config.mediaDb,
+        publicId,
+        ownerUid: user.uid,
+        nowMs,
+      }),
+    );
+    if (!consumeRes.ok) {
+      return jsonResponse(
+        { error: 'Media service is temporarily unavailable.' },
+        503,
+        matchedOrigin,
+      );
+    }
+    if (!consumeRes.value) {
       return jsonResponse(
         { error: 'Upload token is invalid, expired, already used, or owned by another user.' },
         409,
@@ -437,74 +620,84 @@ export async function handleMediaRequest(
     let info: Awaited<ReturnType<typeof fetchCloudinaryAssetInfo>>;
     try {
       info = await fetchCloudinaryAssetInfo({
-        cloudName: env.CLOUDINARY_CLOUD_NAME,
-        apiKey: env.CLOUDINARY_API_KEY,
-        apiSecret: env.CLOUDINARY_API_SECRET,
+        cloudName: config.cloudinaryCloudName,
+        apiKey: config.cloudinaryApiKey,
+        apiSecret: config.cloudinaryApiSecret,
         publicId,
         fetchImpl: deps.fetchImpl,
+        timeoutMs: deps.cloudinaryMetadataTimeoutMs,
       });
     } catch {
       info = { ok: false, reason: 'network_error' };
     }
     if (!info.ok) {
       if (isTransientCloudinaryReason(info.reason)) {
-        await releaseUploadNonceClaim({
-          db: env.MEDIA_DB,
-          publicId,
-          ownerUid: user.uid,
-          claimedAt: nowMs,
-        });
-        await recordMediaAudit({
-          db: env.MEDIA_DB,
-          actorUid: user.uid,
-          action: 'verify_upload',
-          purpose: nonceRecord.purpose,
-          publicId,
-          outcome: 'error',
-          detail: `transient:${info.reason}`,
-          nowMs,
-        });
+        await runD1BestEffort(deps, 'release_upload_nonce', () =>
+          releaseUploadNonceClaim({
+            db: config.mediaDb,
+            publicId,
+            ownerUid: user.uid,
+            claimedAt: nowMs,
+          }),
+        );
+        await runD1BestEffort(deps, 'audit_verify_transient', () =>
+          recordMediaAudit({
+            db: config.mediaDb,
+            actorUid: user.uid,
+            action: 'verify_upload',
+            purpose: nonceRecord.purpose,
+            publicId,
+            outcome: 'error',
+            detail: `transient:${info.reason}`,
+            nowMs,
+          }),
+        );
         return jsonResponse(
           { error: 'Temporary media verification error. Please retry.' },
           503,
           matchedOrigin,
         );
       }
-      await recordMediaAudit({
-        db: env.MEDIA_DB,
-        actorUid: user.uid,
-        action: 'verify_upload',
-        purpose: nonceRecord.purpose,
-        publicId,
-        outcome: 'error',
-        detail: info.reason,
-        nowMs,
-      });
+      await runD1BestEffort(deps, 'audit_verify_error', () =>
+        recordMediaAudit({
+          db: config.mediaDb,
+          actorUid: user.uid,
+          action: 'verify_upload',
+          purpose: nonceRecord.purpose,
+          publicId,
+          outcome: 'error',
+          detail: info.reason,
+          nowMs,
+        }),
+      );
       return jsonResponse({ error: 'Could not verify uploaded asset.' }, 422, matchedOrigin);
     }
 
     const validFormat = (ALLOWED_FORMATS_LIST as readonly string[]).includes(info.format);
     const validSize = info.bytes >= 1 && info.bytes <= MAX_IMAGE_BYTES;
-    const validUrl = isExpectedCloudinaryUrl(info.secureUrl, env.CLOUDINARY_CLOUD_NAME);
+    const validUrl = isExpectedCloudinaryUrl(info.secureUrl, config.cloudinaryCloudName);
 
     if (!validFormat || !validSize || !validUrl) {
       await destroyCloudinaryAsset({
-        cloudName: env.CLOUDINARY_CLOUD_NAME,
-        apiKey: env.CLOUDINARY_API_KEY,
-        apiSecret: env.CLOUDINARY_API_SECRET,
+        cloudName: config.cloudinaryCloudName,
+        apiKey: config.cloudinaryApiKey,
+        apiSecret: config.cloudinaryApiSecret,
         publicId,
         nowSeconds,
         fetchImpl: deps.fetchImpl,
+        timeoutMs: deps.cloudinaryDestroyTimeoutMs,
       });
-      await recordMediaAudit({
-        db: env.MEDIA_DB,
-        actorUid: user.uid,
-        action: 'reject_upload',
-        publicId,
-        outcome: 'destroyed',
-        detail: `format=${info.format},bytes=${info.bytes},urlOk=${validUrl}`,
-        nowMs,
-      });
+      await runD1BestEffort(deps, 'audit_reject_upload', () =>
+        recordMediaAudit({
+          db: config.mediaDb,
+          actorUid: user.uid,
+          action: 'reject_upload',
+          publicId,
+          outcome: 'destroyed',
+          detail: `format=${info.format},bytes=${info.bytes},urlOk=${validUrl}`,
+          nowMs,
+        }),
+      );
       return jsonResponse(
         { error: 'Uploaded image failed server policy validation and was removed.' },
         422,
@@ -512,15 +705,17 @@ export async function handleMediaRequest(
       );
     }
 
-    await recordMediaAudit({
-      db: env.MEDIA_DB,
-      actorUid: user.uid,
-      action: 'verify_upload',
-      publicId,
-      outcome: 'allowed',
-      detail: `format=${info.format},bytes=${info.bytes}`,
-      nowMs,
-    });
+    await runD1BestEffort(deps, 'audit_verify_allowed', () =>
+      recordMediaAudit({
+        db: config.mediaDb,
+        actorUid: user.uid,
+        action: 'verify_upload',
+        publicId,
+        outcome: 'allowed',
+        detail: `format=${info.format},bytes=${info.bytes}`,
+        nowMs,
+      }),
+    );
     return jsonResponse(
       {
         ok: true,
@@ -543,79 +738,161 @@ export async function handleMediaRequest(
     return jsonResponse({ error: 'Invalid publicId.' }, 400, matchedOrigin);
   }
 
-  const isAdmin = await checkIsAdmin(user, env.FIREBASE_PROJECT_ID, deps.fetchImpl);
-  if (!isOwnedPublicId(publicId, user.uid, isAdmin)) {
-    await recordMediaAudit({
-      db: env.MEDIA_DB,
-      actorUid: user.uid,
-      action: 'delete_asset',
-      publicId,
-      outcome: 'denied',
-      detail: 'ownership_check_failed',
-      nowMs,
-    });
+  // Preserve legitimate owner cleanup of their own inactive avatar without requiring
+  // an extra staffRoles read or restricting cleanup during the admins_only upload pilot.
+  // Admins may clean up banner/game assets only (never another user's avatar).
+  const isSelfAvatar = isOwnedPublicId(publicId, user.uid, false);
+  if (!isSelfAvatar) {
+    const adminCheck = await checkIsAdminDetailed(
+      user,
+      config.firebaseProjectId,
+      deps.fetchImpl,
+      deps.firestoreTimeoutMs,
+    );
+    if (!adminCheck.ok) {
+      emitDiagnostic(deps, 'admin_check_failed', 'delete_media', adminCheck.reason);
+      return jsonResponse(
+        { error: 'Authorization service is temporarily unavailable.' },
+        503,
+        matchedOrigin,
+      );
+    }
+    if (!adminCheck.isAdmin || !isOwnedPublicId(publicId, user.uid, true)) {
+      await runD1BestEffort(deps, 'audit_delete_denied', () =>
+        recordMediaAudit({
+          db: config.mediaDb,
+          actorUid: user.uid,
+          action: 'delete_asset',
+          publicId,
+          outcome: 'denied',
+          detail: 'ownership_check_failed',
+          nowMs,
+        }),
+      );
+      return jsonResponse(
+        { error: 'You do not have permission to delete this media asset.' },
+        403,
+        matchedOrigin,
+      );
+    }
+  }
+
+  // Fail-closed server-side active-reference check before consuming quotas or destroying.
+  const refCheck = await checkActiveMediaReferences({
+    publicId,
+    projectId: config.firebaseProjectId,
+    cloudName: config.cloudinaryCloudName,
+    user,
+    fetchImpl: deps.fetchImpl,
+    timeoutMs: deps.firestoreTimeoutMs,
+  });
+  if (!refCheck.ok) {
+    emitDiagnostic(deps, 'active_ref_check_failed', 'delete_media', refCheck.reason);
     return jsonResponse(
-      { error: 'You do not have permission to delete this media asset.' },
-      403,
+      { error: 'Could not verify whether this media asset is currently active.' },
+      503,
+      matchedOrigin,
+    );
+  }
+  if (refCheck.active) {
+    await runD1BestEffort(deps, 'audit_delete_active_denied', () =>
+      recordMediaAudit({
+        db: config.mediaDb,
+        actorUid: user.uid,
+        action: 'delete_asset',
+        publicId,
+        outcome: 'denied',
+        detail: `active_reference:${refCheck.matchedSources.join(',')}`,
+        nowMs,
+      }),
+    );
+    return jsonResponse(
+      { error: 'This media asset is currently active and cannot be deleted.' },
+      409,
       matchedOrigin,
     );
   }
 
   const userDeleteBucketKey = `delete:user:${user.uid}:${day}`;
-  const userDeleteOk = await consumeDailyQuota({
-    db: env.MEDIA_DB,
-    bucketKey: userDeleteBucketKey,
-    dayUtc: day,
-    limit: parsePositiveInt(env.MAX_USER_DAILY_DELETES, 20),
-    nowMs,
-  });
-  if (!userDeleteOk) {
+  const globalDeleteBucketKey = `delete:global:${day}`;
+
+  const userDeleteRes = await runD1Required(deps, 'consume_delete_user_quota', () =>
+    consumeDailyQuota({
+      db: config.mediaDb,
+      bucketKey: userDeleteBucketKey,
+      dayUtc: day,
+      limit: config.quotas.maxUserDailyDeletes,
+      nowMs,
+    }),
+  );
+  if (!userDeleteRes.ok) {
     return jsonResponse(
-      { error: 'Daily delete limit reached.' },
-      429,
+      { error: 'Media service is temporarily unavailable.' },
+      503,
       matchedOrigin,
     );
   }
-  const globalDeleteOk = await consumeDailyQuota({
-    db: env.MEDIA_DB,
-    bucketKey: `delete:global:${day}`,
-    dayUtc: day,
-    limit: parsePositiveInt(env.MAX_GLOBAL_DAILY_DELETES, 150),
-    nowMs,
-  });
-  if (!globalDeleteOk) {
-    await releaseDailyQuota({
-      db: env.MEDIA_DB,
-      bucketKey: userDeleteBucketKey,
+  if (!userDeleteRes.value) {
+    return jsonResponse({ error: 'Daily delete limit reached.' }, 429, matchedOrigin);
+  }
+
+  const globalDeleteRes = await runD1Required(deps, 'consume_delete_global_quota', () =>
+    consumeDailyQuota({
+      db: config.mediaDb,
+      bucketKey: globalDeleteBucketKey,
+      dayUtc: day,
+      limit: config.quotas.maxGlobalDailyDeletes,
       nowMs,
-    });
+    }),
+  );
+  if (!globalDeleteRes.ok) {
+    await runD1BestEffort(deps, 'rollback_delete_user_quota', () =>
+      releaseDailyQuota({ db: config.mediaDb, bucketKey: userDeleteBucketKey, nowMs }),
+    );
     return jsonResponse(
-      { error: 'Daily delete limit reached.' },
-      429,
+      { error: 'Media service is temporarily unavailable.' },
+      503,
       matchedOrigin,
     );
+  }
+  if (!globalDeleteRes.value) {
+    await runD1BestEffort(deps, 'rollback_delete_user_quota', () =>
+      releaseDailyQuota({ db: config.mediaDb, bucketKey: userDeleteBucketKey, nowMs }),
+    );
+    return jsonResponse({ error: 'Daily delete limit reached.' }, 429, matchedOrigin);
   }
 
   const destroyed = await destroyCloudinaryAsset({
-    cloudName: env.CLOUDINARY_CLOUD_NAME,
-    apiKey: env.CLOUDINARY_API_KEY,
-    apiSecret: env.CLOUDINARY_API_SECRET,
+    cloudName: config.cloudinaryCloudName,
+    apiKey: config.cloudinaryApiKey,
+    apiSecret: config.cloudinaryApiSecret,
     publicId,
     nowSeconds,
     fetchImpl: deps.fetchImpl,
+    timeoutMs: deps.cloudinaryDestroyTimeoutMs,
   });
-  await recordMediaAudit({
-    db: env.MEDIA_DB,
-    actorUid: user.uid,
-    action: 'delete_asset',
-    publicId,
-    outcome: destroyed.ok ? 'allowed' : 'error',
-    detail: destroyed.result,
-    nowMs,
-  });
-  return jsonResponse(
-    { ok: destroyed.ok, result: destroyed.result },
-    destroyed.ok ? 200 : 502,
-    matchedOrigin,
+  await runD1BestEffort(deps, 'audit_delete_asset', () =>
+    recordMediaAudit({
+      db: config.mediaDb,
+      actorUid: user.uid,
+      action: 'delete_asset',
+      publicId,
+      outcome: destroyed.ok ? 'allowed' : 'error',
+      detail: destroyed.result,
+      nowMs,
+    }),
   );
+
+  if (!destroyed.ok) {
+    return jsonResponse(
+      {
+        ok: false,
+        error: 'Could not delete media asset.',
+        result: destroyed.result,
+      },
+      502,
+      matchedOrigin,
+    );
+  }
+  return jsonResponse({ ok: true, result: destroyed.result }, 200, matchedOrigin);
 }

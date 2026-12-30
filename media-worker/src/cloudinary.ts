@@ -1,3 +1,4 @@
+import { fetchWithTimeout, isAbortOrTimeoutError } from './firebaseAuth';
 import type { MediaPurpose, SignedUploadResponse } from './types';
 
 export const MAX_IMAGE_BYTES = 5 * 1024 * 1024; // 5 MiB application cap (Cloudinary Free hard cap is 10 MB).
@@ -15,6 +16,8 @@ export const CLOUDINARY_PUBLIC_ID_PATTERN = /^[a-zA-Z0-9_-]+(?:\/[a-zA-Z0-9_-]+)
 export const MAX_CLOUDINARY_PUBLIC_ID_LENGTH = 200;
 
 export const SIGNATURE_TTL_SECONDS = 300; // 5-minute upload window before nonce expires.
+export const CLOUDINARY_METADATA_TIMEOUT_MS = 5_000;
+export const CLOUDINARY_DESTROY_TIMEOUT_MS = 6_000;
 
 export function isValidCloudinaryPublicId(publicId: string): boolean {
   return (
@@ -161,6 +164,7 @@ export async function destroyCloudinaryAsset(options: {
   publicId: string;
   nowSeconds?: number;
   fetchImpl?: typeof fetch;
+  timeoutMs?: number;
 }): Promise<{ ok: boolean; result: string }> {
   if (!isValidCloudinaryPublicId(options.publicId)) {
     return { ok: false, result: 'invalid_public_id' };
@@ -182,18 +186,32 @@ export async function destroyCloudinaryAsset(options: {
     signature,
   });
   const fetcher = options.fetchImpl ?? fetch;
-  const response = await fetcher(
-    `https://api.cloudinary.com/v1_1/${encodeURIComponent(options.cloudName)}/image/destroy`,
-    {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-      body,
-    },
-  );
+  const timeoutMs = options.timeoutMs ?? CLOUDINARY_DESTROY_TIMEOUT_MS;
+  let response: Response;
+  try {
+    response = await fetchWithTimeout(
+      fetcher,
+      `https://api.cloudinary.com/v1_1/${encodeURIComponent(options.cloudName)}/image/destroy`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+        body,
+      },
+      timeoutMs,
+    );
+  } catch (error) {
+    // Destructive requests are never auto-retried on timeout or network error.
+    return { ok: false, result: isAbortOrTimeoutError(error) ? 'timeout' : 'network_error' };
+  }
   if (!response.ok) {
     return { ok: false, result: `http_${response.status}` };
   }
-  const json = (await response.json()) as { result?: string };
+  let json: { result?: string };
+  try {
+    json = (await response.json()) as { result?: string };
+  } catch {
+    return { ok: false, result: 'malformed_response' };
+  }
   const result = json.result ?? 'unknown';
   return { ok: result === 'ok' || result === 'not found', result };
 }
@@ -204,6 +222,7 @@ export async function fetchCloudinaryAssetInfo(options: {
   apiSecret: string;
   publicId: string;
   fetchImpl?: typeof fetch;
+  timeoutMs?: number;
 }): Promise<{
   ok: true;
   bytes: number;
@@ -219,21 +238,38 @@ export async function fetchCloudinaryAssetInfo(options: {
     .join('/');
   const authHeader = `Basic ${btoa(`${options.apiKey}:${options.apiSecret}`)}`;
   const fetcher = options.fetchImpl ?? fetch;
-  const response = await fetcher(
-    `https://api.cloudinary.com/v1_1/${encodeURIComponent(options.cloudName)}/resources/image/upload/${encodedId}`,
-    {
-      method: 'GET',
-      headers: { Authorization: authHeader },
-    },
-  );
+  const timeoutMs = options.timeoutMs ?? CLOUDINARY_METADATA_TIMEOUT_MS;
+  let response: Response;
+  try {
+    response = await fetchWithTimeout(
+      fetcher,
+      `https://api.cloudinary.com/v1_1/${encodeURIComponent(options.cloudName)}/resources/image/upload/${encodedId}`,
+      {
+        method: 'GET',
+        headers: { Authorization: authHeader },
+      },
+      timeoutMs,
+    );
+  } catch (error) {
+    return { ok: false, reason: isAbortOrTimeoutError(error) ? 'timeout' : 'network_error' };
+  }
   if (!response.ok) {
     return { ok: false, reason: `cloudinary_${response.status}` };
   }
-  const json = (await response.json()) as {
+  let json: {
     bytes?: unknown;
     format?: unknown;
     secure_url?: unknown;
   };
+  try {
+    json = (await response.json()) as {
+      bytes?: unknown;
+      format?: unknown;
+      secure_url?: unknown;
+    };
+  } catch {
+    return { ok: false, reason: 'malformed_cloudinary_response' };
+  }
   if (
     typeof json.bytes !== 'number' ||
     typeof json.format !== 'string' ||

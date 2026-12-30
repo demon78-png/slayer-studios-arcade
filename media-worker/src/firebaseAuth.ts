@@ -6,6 +6,8 @@ const FIREBASE_JWK_URL =
 const BOOTSTRAPPED_OWNER_EMAIL = 'danny2010qwert@gmail.com';
 const CLOCK_SKEW_SECONDS = 60;
 export const JWK_REFRESH_COOLDOWN_MS = 30_000;
+export const GOOGLE_JWK_TIMEOUT_MS = 4_000;
+export const FIRESTORE_AUTH_TIMEOUT_MS = 4_000;
 const MAX_UNKNOWN_KID_ENTRIES = 128;
 
 interface JwkKey extends JsonWebKey {
@@ -25,6 +27,59 @@ export function resetJwkCacheForTesting(): void {
   cachedJwks = null;
   lastRefreshAttemptMs = 0;
   unknownKids.clear();
+}
+
+export function isAbortOrTimeoutError(error: unknown): boolean {
+  if (typeof DOMException !== 'undefined' && error instanceof DOMException) {
+    return error.name === 'AbortError' || error.name === 'TimeoutError';
+  }
+  if (error instanceof Error) {
+    return error.name === 'AbortError' || error.name === 'TimeoutError';
+  }
+  return false;
+}
+
+/**
+ * Executes fetch with a bounded AbortController timeout and always clears the timer.
+ * Preserves injected fetch implementations for unit testing.
+ */
+export async function fetchWithTimeout(
+  fetcher: typeof fetch,
+  input: string,
+  init: RequestInit,
+  timeoutMs: number,
+): Promise<Response> {
+  const controller = new AbortController();
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let timedOut = false;
+
+  const timeoutPromise = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => {
+      timedOut = true;
+      const timeoutError = new Error(`Upstream request timed out after ${timeoutMs}ms.`);
+      timeoutError.name = 'TimeoutError';
+      controller.abort(timeoutError);
+      reject(timeoutError);
+    }, timeoutMs);
+  });
+
+  try {
+    return await Promise.race([
+      fetcher(input, { ...init, signal: controller.signal }),
+      timeoutPromise,
+    ]);
+  } catch (error) {
+    if (timedOut) {
+      const timeoutError = new Error(`Upstream request timed out after ${timeoutMs}ms.`);
+      timeoutError.name = 'TimeoutError';
+      throw timeoutError;
+    }
+    throw error;
+  } finally {
+    if (timer !== undefined) {
+      clearTimeout(timer);
+    }
+  }
 }
 
 function rememberUnknownKid(kid: string, expiresAtMs: number): void {
@@ -66,20 +121,25 @@ function parseMaxAgeMs(cacheControl: string | null): number {
   return Math.min(seconds, 6 * 3600) * 1000;
 }
 
+type JwkLookupResult =
+  | { ok: true; jwk: JwkKey | null }
+  | { ok: false; reason: 'timeout' | 'upstream_error' };
+
 async function defaultGetFirebaseJwk(
   kid: string,
   fetchImpl: typeof fetch = fetch,
   nowMs: number = Date.now(),
-): Promise<JwkKey | null> {
+  timeoutMs: number = GOOGLE_JWK_TIMEOUT_MS,
+): Promise<JwkLookupResult> {
   if (cachedJwks && cachedJwks.expiresAtMs > nowMs) {
     const hit = cachedJwks.keys.get(kid);
-    if (hit) return hit;
+    if (hit) return { ok: true, jwk: hit };
   }
 
   const negExpiry = unknownKids.get(kid);
   if (negExpiry !== undefined) {
     if (negExpiry > nowMs) {
-      return null;
+      return { ok: true, jwk: null };
     }
     unknownKids.delete(kid);
   }
@@ -90,24 +150,31 @@ async function defaultGetFirebaseJwk(
     nowMs - lastRefreshAttemptMs < JWK_REFRESH_COOLDOWN_MS
   ) {
     rememberUnknownKid(kid, lastRefreshAttemptMs + JWK_REFRESH_COOLDOWN_MS);
-    return null;
+    return { ok: true, jwk: null };
   }
 
   lastRefreshAttemptMs = nowMs;
 
   let response: Response;
   try {
-    response = await fetchImpl(FIREBASE_JWK_URL);
-  } catch {
+    response = await fetchWithTimeout(fetchImpl, FIREBASE_JWK_URL, { method: 'GET' }, timeoutMs);
+  } catch (error) {
     rememberUnknownKid(kid, nowMs + JWK_REFRESH_COOLDOWN_MS);
-    return null;
+    return { ok: false, reason: isAbortOrTimeoutError(error) ? 'timeout' : 'upstream_error' };
   }
   if (!response.ok) {
     rememberUnknownKid(kid, nowMs + JWK_REFRESH_COOLDOWN_MS);
-    return null;
+    return { ok: false, reason: 'upstream_error' };
   }
 
-  const body = (await response.json()) as { keys?: JwkKey[] };
+  let body: { keys?: JwkKey[] };
+  try {
+    body = (await response.json()) as { keys?: JwkKey[] };
+  } catch {
+    rememberUnknownKid(kid, nowMs + JWK_REFRESH_COOLDOWN_MS);
+    return { ok: false, reason: 'upstream_error' };
+  }
+
   const map = new Map<string, JwkKey>();
   for (const key of body.keys ?? []) {
     if (key.kid) {
@@ -123,12 +190,12 @@ async function defaultGetFirebaseJwk(
   if (!found) {
     rememberUnknownKid(kid, nowMs + JWK_REFRESH_COOLDOWN_MS);
   }
-  return found;
+  return { ok: true, jwk: found };
 }
 
 export type VerifyTokenResult =
   | { ok: true; user: VerifiedFirebaseUser }
-  | { ok: false; status: 401 | 403; error: string };
+  | { ok: false; status: 401 | 403 | 503; error: string };
 
 /**
  * Verifies a Firebase Auth ID token using pure Web Crypto (RS256) against
@@ -140,6 +207,7 @@ export async function verifyFirebaseIdToken(options: {
   nowSeconds?: number;
   getJwk?: (kid: string) => Promise<JwkKey | null>;
   fetchImpl?: typeof fetch;
+  jwkTimeoutMs?: number;
 }): Promise<VerifyTokenResult> {
   if (!options.authorizationHeader || !options.authorizationHeader.startsWith('Bearer ')) {
     return { ok: false, status: 401, error: 'Missing Bearer authentication token.' };
@@ -173,9 +241,25 @@ export async function verifyFirebaseIdToken(options: {
   }
 
   const nowMsForJwk = options.nowSeconds !== undefined ? options.nowSeconds * 1000 : Date.now();
-  const getJwk =
-    options.getJwk ?? ((kid: string) => defaultGetFirebaseJwk(kid, options.fetchImpl, nowMsForJwk));
-  const jwk = await getJwk(header.kid);
+  let jwk: JwkKey | null;
+  if (options.getJwk) {
+    jwk = await options.getJwk(header.kid);
+  } else {
+    const lookup = await defaultGetFirebaseJwk(
+      header.kid,
+      options.fetchImpl,
+      nowMsForJwk,
+      options.jwkTimeoutMs,
+    );
+    if (!lookup.ok) {
+      return {
+        ok: false,
+        status: 503,
+        error: 'Authentication verification is temporarily unavailable.',
+      };
+    }
+    jwk = lookup.jwk;
+  }
   if (!jwk) {
     return { ok: false, status: 401, error: 'Unknown signing key.' };
   }
@@ -231,42 +315,72 @@ export async function verifyFirebaseIdToken(options: {
   };
 }
 
+export type AdminCheckResult =
+  | { ok: true; isAdmin: boolean }
+  | { ok: false; reason: 'timeout' | 'upstream_error' };
+
 /**
  * Checks whether the verified Firebase user is an admin without requiring IAM or Admin SDK.
- * Matches firestore.rules: bootstrapped owner (verified email) or staffRoles/{uid} role in ['owner', 'admin']
- * queried with the user's own Bearer ID token.
+ * Distinguishes genuine non-admin 404 responses from Firestore timeouts/outages so callers
+ * can fail closed with 503 instead of misclassifying outages as permission denials.
  */
-export async function checkIsAdmin(
+export async function checkIsAdminDetailed(
   user: VerifiedFirebaseUser,
   projectId: string,
   fetchImpl: typeof fetch = fetch,
-): Promise<boolean> {
+  timeoutMs: number = FIRESTORE_AUTH_TIMEOUT_MS,
+): Promise<AdminCheckResult> {
   if (!user.emailVerified) {
-    return false;
+    return { ok: true, isAdmin: false };
   }
   if (user.email === BOOTSTRAPPED_OWNER_EMAIL) {
-    return true;
+    return { ok: true, isAdmin: true };
   }
   if (!ID_PATTERN.test(user.uid)) {
-    return false;
+    return { ok: true, isAdmin: false };
   }
+
+  let response: Response;
   try {
-    const response = await fetchImpl(
+    response = await fetchWithTimeout(
+      fetchImpl,
       `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(projectId)}/databases/(default)/documents/staffRoles/${encodeURIComponent(user.uid)}`,
       {
         method: 'GET',
         headers: { Authorization: `Bearer ${user.token}` },
       },
+      timeoutMs,
     );
-    if (!response.ok) {
-      return false;
-    }
-    const doc = (await response.json()) as {
-      fields?: { role?: { stringValue?: string } };
-    };
-    const role = doc.fields?.role?.stringValue;
-    return role === 'owner' || role === 'admin';
-  } catch {
-    return false;
+  } catch (error) {
+    return { ok: false, reason: isAbortOrTimeoutError(error) ? 'timeout' : 'upstream_error' };
   }
+
+  if (response.status === 404) {
+    return { ok: true, isAdmin: false };
+  }
+  if (!response.ok) {
+    return { ok: false, reason: 'upstream_error' };
+  }
+
+  let doc: { fields?: { role?: { stringValue?: string } } };
+  try {
+    doc = (await response.json()) as { fields?: { role?: { stringValue?: string } } };
+  } catch {
+    return { ok: false, reason: 'upstream_error' };
+  }
+  const role = doc.fields?.role?.stringValue;
+  return { ok: true, isAdmin: role === 'owner' || role === 'admin' };
+}
+
+/**
+ * Boolean convenience wrapper (fails closed on upstream errors).
+ */
+export async function checkIsAdmin(
+  user: VerifiedFirebaseUser,
+  projectId: string,
+  fetchImpl: typeof fetch = fetch,
+  timeoutMs: number = FIRESTORE_AUTH_TIMEOUT_MS,
+): Promise<boolean> {
+  const result = await checkIsAdminDetailed(user, projectId, fetchImpl, timeoutMs);
+  return result.ok && result.isAdmin;
 }
