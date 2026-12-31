@@ -1,8 +1,10 @@
 import type { D1DatabaseLike, GamesWorkerEnv, R2BucketLike } from './types';
 
 export const ID_PATTERN = /^[a-zA-Z0-9_-]{1,128}$/;
+export const FIRESTORE_DATABASE_ID_PATTERN = /^(\(default\)|[a-z][a-z0-9-]{2,61}[a-z0-9])$/;
 export const SHA256_HEX_PATTERN = /^[a-f0-9]{64}$/;
 export const MIN_PREVIEW_SECRET_LENGTH = 32;
+export const DEFAULT_FIRESTORE_DATABASE_ID = '(default)';
 
 const STRICT_POSITIVE_INT_PATTERN = /^\d+$/;
 const BASIC_EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
@@ -23,6 +25,7 @@ export const PROVISIONAL_LIMITS = {
   previewTokenTtlSeconds: 900, // 15 minutes
   maxDailyBuilds: 5, // Staging default; production wrangler.toml sets 20
   maxDailyBytes: 200 * 1024 * 1024, // 200 MiB staging default; prod sets 1 GiB
+  gcGraceSeconds: 24 * 3600, // 24 hours before failed/expired builds are eligible for R2 GC
 } as const;
 
 const HARD_MAX_LIMITS = {
@@ -36,6 +39,7 @@ const HARD_MAX_LIMITS = {
   previewTokenTtlSeconds: 3600,
   maxDailyBuilds: 500,
   maxDailyBytes: 10 * 1024 * 1024 * 1024,
+  gcGraceSeconds: 30 * 24 * 3600,
 } as const;
 
 /**
@@ -108,10 +112,13 @@ export interface ResolvedLimits {
   previewTokenTtlSeconds: number;
   maxDailyBuilds: number;
   maxDailyBytes: number;
+  gcGraceSeconds: number;
 }
 
 export interface ValidatedGamesWorkerConfig {
   firebaseProjectId: string;
+  firestoreDatabaseId: string;
+  canonicalDeliveryOrigin: string | null;
   allowedOrigins: Set<string>;
   previewTokenSecret: string;
   bootstrapOwnerEmail: string | null;
@@ -146,6 +153,37 @@ export function parseAllowedOrigins(raw: string): Set<string> {
     }
   }
   return allowed;
+}
+
+export function parseSingleOrigin(raw: string): string | null {
+  const trimmed = raw.trim();
+  if (!trimmed || trimmed.includes('*')) {
+    return null;
+  }
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.username || parsed.password) {
+      return null;
+    }
+    const isLocalHttp = parsed.protocol === 'http:' && LOCAL_DEV_HOSTS.has(parsed.hostname);
+    if (parsed.protocol === 'https:' || isLocalHttp) {
+      return parsed.origin;
+    }
+  } catch {
+    return null;
+  }
+  return null;
+}
+
+export function resolveFirestoreDatabaseId(raw: string | undefined): string | null {
+  const trimmed = raw?.trim() ?? '';
+  if (!trimmed) {
+    return DEFAULT_FIRESTORE_DATABASE_ID;
+  }
+  if (!FIRESTORE_DATABASE_ID_PATTERN.test(trimmed)) {
+    return null;
+  }
+  return trimmed;
 }
 
 export function parseStrictPositiveInt(
@@ -197,6 +235,21 @@ export function validateGamesWorkerConfig(
   const firebaseProjectId = env.FIREBASE_PROJECT_ID?.trim() ?? '';
   if (!firebaseProjectId || !ID_PATTERN.test(firebaseProjectId)) {
     return { ok: false, reason: 'invalid_firebase_project_id' };
+  }
+
+  const firestoreDatabaseId = resolveFirestoreDatabaseId(env.FIRESTORE_DATABASE_ID);
+  if (!firestoreDatabaseId) {
+    return { ok: false, reason: 'invalid_firestore_database_id' };
+  }
+
+  const rawCanonicalOrigin = env.CANONICAL_DELIVERY_ORIGIN?.trim() ?? '';
+  let canonicalDeliveryOrigin: string | null = null;
+  if (rawCanonicalOrigin) {
+    const parsedCanonical = parseSingleOrigin(rawCanonicalOrigin);
+    if (!parsedCanonical) {
+      return { ok: false, reason: 'invalid_canonical_delivery_origin' };
+    }
+    canonicalDeliveryOrigin = parsedCanonical;
   }
 
   const allowedOrigins = parseAllowedOrigins(env.ALLOWED_ORIGINS ?? '');
@@ -276,6 +329,11 @@ export function validateGamesWorkerConfig(
     PROVISIONAL_LIMITS.maxDailyBytes,
     HARD_MAX_LIMITS.maxDailyBytes,
   );
+  const gcGraceSeconds = parseStrictPositiveInt(
+    env.GC_GRACE_SECONDS,
+    PROVISIONAL_LIMITS.gcGraceSeconds,
+    HARD_MAX_LIMITS.gcGraceSeconds,
+  );
 
   if (
     !maxZipBytes.ok ||
@@ -287,7 +345,8 @@ export function validateGamesWorkerConfig(
     !uploadExpirySeconds.ok ||
     !previewTokenTtlSeconds.ok ||
     !maxDailyBuilds.ok ||
-    !maxDailyBytes.ok
+    !maxDailyBytes.ok ||
+    !gcGraceSeconds.ok
   ) {
     return { ok: false, reason: 'invalid_limit_config' };
   }
@@ -300,6 +359,8 @@ export function validateGamesWorkerConfig(
     ok: true,
     config: {
       firebaseProjectId,
+      firestoreDatabaseId,
+      canonicalDeliveryOrigin,
       allowedOrigins,
       previewTokenSecret,
       bootstrapOwnerEmail,
@@ -316,6 +377,7 @@ export function validateGamesWorkerConfig(
         previewTokenTtlSeconds: previewTokenTtlSeconds.value,
         maxDailyBuilds: maxDailyBuilds.value,
         maxDailyBytes: maxDailyBytes.value,
+        gcGraceSeconds: gcGraceSeconds.value,
       },
     },
   };

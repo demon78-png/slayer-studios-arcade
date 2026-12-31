@@ -714,7 +714,20 @@ class InMemoryGamesD1 implements D1DatabaseLike {
       return { success: true, meta: { changes: 1 } };
     }
     if (sql.startsWith('UPDATE game_build_files SET etag = ?, uploaded_at = ?')) {
-      const [etag, nowIso, buildId, path] = p as [string, string, string, string];
+      const [etag, nowIso, buildId, path, activeBuildId, minExpiresAt] = p as [
+        string,
+        string,
+        string,
+        string,
+        string?,
+        string?,
+      ];
+      if (sql.includes("status = 'uploading' AND expires_at >= ?")) {
+        const b = this.builds.get(String(activeBuildId ?? buildId));
+        if (!b || b.status !== 'uploading' || b.expires_at < String(minExpiresAt ?? nowIso)) {
+          return { success: true, meta: { changes: 0 } };
+        }
+      }
       const f = this.files.get(this.fileKey(buildId, path));
       if (!f || f.uploaded_at !== null) return { success: true, meta: { changes: 0 } };
       f.etag = etag;
@@ -740,10 +753,24 @@ class InMemoryGamesD1 implements D1DatabaseLike {
       return { success: true, meta: { changes: 1 } };
     }
     if (sql.startsWith("UPDATE game_builds SET status = 'ready'")) {
-      const [nowIso, gameId, buildId] = p as [string, string, string];
+      const [nowIso, gameId, buildId] = p as [string, string, string, string?];
       const b = this.builds.get(buildId);
       if (!b || b.game_id !== gameId || b.status !== 'uploading') {
         return { success: true, meta: { changes: 0 } };
+      }
+      if (
+        sql.includes('uploaded_file_count = expected_file_count') &&
+        (b.uploaded_file_count !== b.expected_file_count ||
+          b.uploaded_total_bytes !== b.expected_total_bytes)
+      ) {
+        return { success: true, meta: { changes: 0 } };
+      }
+      if (sql.includes('NOT EXISTS (SELECT 1 FROM game_build_files')) {
+        for (const f of this.files.values()) {
+          if (f.build_id === buildId && f.uploaded_at === null) {
+            return { success: true, meta: { changes: 0 } };
+          }
+        }
       }
       b.status = 'ready';
       b.finalized_at = nowIso;

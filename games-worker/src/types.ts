@@ -38,8 +38,20 @@ export interface R2ObjectLike {
   httpMetadata?: R2HttpMetadataLike;
 }
 
+export interface R2RangeLike {
+  offset?: number;
+  length?: number;
+  suffix?: number;
+}
+
+export interface R2GetOptionsLike {
+  range?: R2RangeLike | Headers;
+  onlyIf?: R2ConditionalLike | Headers;
+}
+
 export interface R2ObjectBodyLike extends R2ObjectLike {
   body: ReadableStream<Uint8Array>;
+  range?: R2RangeLike;
 }
 
 export interface R2BucketLike {
@@ -48,13 +60,15 @@ export interface R2BucketLike {
     value: ReadableStream<Uint8Array> | ArrayBuffer | ArrayBufferView | Blob | string,
     options?: R2PutOptionsLike,
   ): Promise<R2ObjectLike | null>;
-  get(key: string): Promise<R2ObjectBodyLike | null>;
+  get(key: string, options?: R2GetOptionsLike): Promise<R2ObjectBodyLike | null>;
   head(key: string): Promise<R2ObjectLike | null>;
-  delete(key: string): Promise<void>;
+  delete(key: string | string[]): Promise<void>;
 }
 
 export interface GamesWorkerEnv {
   FIREBASE_PROJECT_ID?: string;
+  FIRESTORE_DATABASE_ID?: string;
+  CANONICAL_DELIVERY_ORIGIN?: string;
   ALLOWED_ORIGINS?: string;
   GAME_UPLOADS_ENABLED?: string;
   PREVIEW_TOKEN_SECRET?: string;
@@ -69,6 +83,7 @@ export interface GamesWorkerEnv {
   PREVIEW_TOKEN_TTL_SECONDS?: string;
   MAX_DAILY_BUILDS?: string;
   MAX_DAILY_BYTES?: string;
+  GC_GRACE_SECONDS?: string;
   GAMES_DB?: D1DatabaseLike;
   GAMES_BUCKET?: R2BucketLike;
 }
@@ -191,4 +206,45 @@ export interface UploadManifestFileInput {
   contentType: string;
   sizeBytes: number;
   sha256Hex: string;
+}
+
+export type AuditEventAction =
+  | 'upload_init'
+  | 'upload_init_replay'
+  | 'upload_quota_refund'
+  | 'upload_orphan_detected'
+  | 'build_finalized'
+  | 'build_expired'
+  | 'preview_token_minted'
+  | 'publish_confirm_failed'
+  | 'unpublish_confirm_failed'
+  | 'gc_build_purged'
+  | 'expired_lock_detected';
+
+export interface AuditLogRow {
+  audit_id: string;
+  game_id: string | null;
+  build_id: string | null;
+  actor_uid: string | null;
+  action: AuditEventAction;
+  detail_json: string | null;
+  created_at: string;
+}
+
+export interface UploadIdempotencyRow {
+  idempotency_key: string;
+  game_id: string;
+  actor_uid: string;
+  build_id: string;
+  request_hash: string;
+  response_status: number;
+  response_json: string;
+  created_at: string;
+}
+
+export interface BuildGcTombstoneRow {
+  build_id: string;
+  game_id: string;
+  deleted_object_count: number;
+  purged_at: string;
 }

@@ -10,6 +10,7 @@ import {
 import {
   abortPublishOperation,
   acquirePublishLock,
+  appendAuditLog,
   confirmPublishOperation,
   confirmUnpublishOperation,
   createBuildSession,
@@ -22,13 +23,17 @@ import {
   getPublishLock,
   getPublishOperationByIdempotencyKey,
   getPublishState,
+  getUploadIdempotencyRecord,
   markBuildFileUploaded,
   markOperationAmbiguous,
+  releaseDailyBuildQuota,
   reserveDailyBuildQuota,
+  saveUploadIdempotencyRecord,
   utcDayKey,
 } from './d1Store';
 import { checkIsAdminDetailed, verifyFirebaseIdToken } from './firebaseAuth';
 import { commitGamePublishUpdate, readGameDocument } from './firestoreClient';
+import { etagMatchesIfNoneMatch, parseHttpByteRange } from './lifecycle';
 import { signPreviewToken, verifyPreviewToken } from './previewToken';
 import {
   normalizeAndValidateGamePath,
@@ -36,8 +41,11 @@ import {
   validateMimeForExtension,
 } from './r2Store';
 import type {
+  AuditEventAction,
+  D1DatabaseLike,
   FixedLengthStreamFactory,
   GamesWorkerEnv,
+  R2BucketLike,
   UploadManifestFileInput,
   VerifiedFirebaseUser,
 } from './types';
@@ -108,7 +116,7 @@ async function readJsonBody(
   } catch {
     return { ok: false, reason: 'unreadable_body', status: 400 };
   }
-  if (text.length > MAX_JSON_BODY_BYTES) {
+  if (new TextEncoder().encode(text).byteLength > MAX_JSON_BODY_BYTES) {
     return { ok: false, reason: 'payload_too_large', status: 413 };
   }
   try {
@@ -150,6 +158,7 @@ async function requireAdmin(
     deps.fetchImpl,
     deps.firestoreTimeoutMs,
     config.bootstrapOwnerEmail,
+    config.firestoreDatabaseId,
   );
   if (!adminResult.ok) {
     return {
@@ -203,8 +212,118 @@ function extractIdempotencyKey(request: Request, body: Record<string, unknown>):
   return key;
 }
 
-function buildLaunchUrl(requestUrl: URL, gameId: string, buildId: string, entryPoint: string): string {
-  return `${requestUrl.origin}/g/${encodeURIComponent(gameId)}/${encodeURIComponent(buildId)}/${entryPoint}`;
+function buildLaunchUrl(
+  requestUrl: URL,
+  canonicalOrigin: string | null,
+  gameId: string,
+  buildId: string,
+  entryPoint: string,
+): string {
+  const origin = canonicalOrigin ?? requestUrl.origin;
+  return `${origin}/g/${encodeURIComponent(gameId)}/${encodeURIComponent(buildId)}/${entryPoint}`;
+}
+
+async function sha256HexString(input: string): Promise<string> {
+  const bytes = new TextEncoder().encode(input);
+  const digest = await crypto.subtle.digest('SHA-256', bytes);
+  return Array.from(new Uint8Array(digest))
+    .map((b) => b.toString(16).padStart(2, '0'))
+    .join('');
+}
+
+async function tryAppendAuditLog(options: {
+  db: D1DatabaseLike;
+  makeId: () => string;
+  gameId?: string | null;
+  buildId?: string | null;
+  actorUid?: string | null;
+  action: AuditEventAction;
+  detail?: Record<string, unknown> | null;
+  nowIso: string;
+}): Promise<void> {
+  try {
+    await appendAuditLog({
+      db: options.db,
+      auditId: `aud_${options.makeId()}`,
+      gameId: options.gameId,
+      buildId: options.buildId,
+      actorUid: options.actorUid,
+      action: options.action,
+      detail: options.detail,
+      nowIso: options.nowIso,
+    });
+  } catch {
+    // Non-fatal so audit persistence never blocks or reverts an already-committed operation
+    // (or breaks environments running only migration 0001).
+  }
+}
+
+async function servePrivateR2Asset(options: {
+  request: Request;
+  bucket: R2BucketLike;
+  objectKey: string;
+  contentType: string;
+  totalSizeBytes: number;
+  knownEtag: string | null;
+  allowedOrigins: ReadonlySet<string>;
+  mode: 'preview' | 'published';
+}): Promise<Response | null> {
+  const {
+    request,
+    bucket,
+    objectKey,
+    contentType,
+    totalSizeBytes,
+    knownEtag,
+    allowedOrigins,
+    mode,
+  } = options;
+
+  // For published assets, support conditional ETag revalidation before opening R2 body.
+  if (mode === 'published' && knownEtag && etagMatchesIfNoneMatch(request.headers.get('if-none-match'), knownEtag)) {
+    const baseHeaders = buildDeliveryHeaders(contentType, allowedOrigins, mode, 0);
+    delete baseHeaders['Content-Length'];
+    baseHeaders.ETag = knownEtag;
+    baseHeaders['Accept-Ranges'] = 'bytes';
+    return new Response(null, { status: 304, headers: baseHeaders });
+  }
+
+  const rangeRes = parseHttpByteRange(request.headers.get('range'), totalSizeBytes);
+  if (!rangeRes.ok) {
+    const headers = buildDeliveryHeaders('application/json; charset=utf-8', allowedOrigins, mode, 0);
+    delete headers['Content-Length'];
+    headers['Content-Range'] = `bytes */${totalSizeBytes}`;
+    return new Response(
+      JSON.stringify({ error: 'Requested byte range is not satisfiable.', code: rangeRes.reason }),
+      { status: 416, headers },
+    );
+  }
+
+  const object =
+    rangeRes.kind === 'range'
+      ? await bucket.get(objectKey, {
+          range: { offset: rangeRes.range.start, length: rangeRes.range.length },
+        })
+      : await bucket.get(objectKey);
+
+  if (!object) {
+    return null;
+  }
+
+  const resolvedEtag = object.etag || knownEtag;
+  const responseLength = rangeRes.kind === 'range' ? rangeRes.range.length : object.size;
+  const headers = buildDeliveryHeaders(contentType, allowedOrigins, mode, responseLength);
+  headers['Accept-Ranges'] = 'bytes';
+  if (resolvedEtag && mode === 'published') {
+    headers.ETag = resolvedEtag;
+  }
+
+  if (rangeRes.kind === 'range') {
+    headers['Content-Range'] = `bytes ${rangeRes.range.start}-${rangeRes.range.end}/${totalSizeBytes}`;
+    return new Response(object.body, { status: 206, headers });
+  }
+
+  return new Response(object.body, { status: 200, headers });
 }
 
 export async function handleGamesWorkerRequest(
@@ -218,6 +337,32 @@ export async function handleGamesWorkerRequest(
   const originHeader = request.headers.get('origin');
   const parsedOrigins = parseAllowedOrigins(env.ALLOWED_ORIGINS ?? '');
   const allowedOrigin = originHeader && parsedOrigins.has(originHeader) ? originHeader : null;
+  const makeRequestId = deps.generateId ?? (() => crypto.randomUUID().replace(/-/g, ''));
+
+  try {
+    return await routeGamesWorkerRequest(request, env, deps, url, path, method, originHeader, allowedOrigin);
+  } catch {
+    const requestId = `req_${makeRequestId()}`;
+    const response = jsonResponse(
+      { error: 'Internal Games Worker error.', requestId },
+      500,
+      allowedOrigin,
+    );
+    response.headers.set('X-Request-Id', requestId);
+    return response;
+  }
+}
+
+async function routeGamesWorkerRequest(
+  request: Request,
+  env: GamesWorkerEnv,
+  deps: GamesRouterDeps,
+  url: URL,
+  path: string,
+  method: string,
+  originHeader: string | null,
+  allowedOrigin: string | null,
+): Promise<Response> {
 
   // Health check exposes zero secrets, identifiers, or internal configuration.
   if (method === 'GET' && path === '/health') {
@@ -300,20 +445,20 @@ export async function handleGamesWorkerRequest(
       return jsonResponse({ error: 'Preview asset not found.' }, 404, allowedOrigin);
     }
 
-    const object = await config.gamesBucket.get(fileRow.object_key);
-    if (!object) {
+    const served = await servePrivateR2Asset({
+      request,
+      bucket: config.gamesBucket,
+      objectKey: fileRow.object_key,
+      contentType: fileRow.content_type,
+      totalSizeBytes: fileRow.size_bytes,
+      knownEtag: fileRow.etag,
+      allowedOrigins: config.allowedOrigins,
+      mode: 'preview',
+    });
+    if (!served) {
       return jsonResponse({ error: 'Preview asset object missing.' }, 404, allowedOrigin);
     }
-
-    return new Response(object.body, {
-      status: 200,
-      headers: buildDeliveryHeaders(
-        fileRow.content_type,
-        config.allowedOrigins,
-        'preview',
-        object.size,
-      ),
-    });
+    return served;
   }
 
   // ---------------------------------------------------------------------------
@@ -348,20 +493,20 @@ export async function handleGamesWorkerRequest(
       );
     }
 
-    const object = await config.gamesBucket.get(fileRow.object_key);
-    if (!object) {
+    const served = await servePrivateR2Asset({
+      request,
+      bucket: config.gamesBucket,
+      objectKey: fileRow.object_key,
+      contentType: fileRow.content_type,
+      totalSizeBytes: fileRow.size_bytes,
+      knownEtag: fileRow.etag,
+      allowedOrigins: config.allowedOrigins,
+      mode: 'published',
+    });
+    if (!served) {
       return jsonResponse({ error: 'Asset object not found.' }, 404, allowedOrigin);
     }
-
-    return new Response(object.body, {
-      status: 200,
-      headers: buildDeliveryHeaders(
-        fileRow.content_type,
-        config.allowedOrigins,
-        'published',
-        object.size,
-      ),
-    });
+    return served;
   }
 
   // ---------------------------------------------------------------------------
@@ -513,9 +658,59 @@ export async function handleGamesWorkerRequest(
       }
     }
 
+    const rawIdempKey =
+      request.headers.get('idempotency-key')?.trim() ||
+      (typeof body.idempotencyKey === 'string' ? body.idempotencyKey.trim() : '');
+    let uploadIdempotencyKey: string | null = null;
+    let uploadRequestHash: string | null = null;
+    if (rawIdempKey) {
+      if (!IDEMPOTENCY_KEY_PATTERN.test(rawIdempKey)) {
+        return jsonResponse({ error: 'Invalid Idempotency-Key format.' }, 400, allowedOrigin);
+      }
+      uploadIdempotencyKey = rawIdempKey;
+      uploadRequestHash = await sha256HexString(
+        JSON.stringify({
+          gameId,
+          entryPoint: entryCheck.path,
+          compressedZipBytes: typeof body.compressedZipBytes === 'number' ? body.compressedZipBytes : null,
+          files: validatedFiles,
+        }),
+      );
+      const existingUpload = await getUploadIdempotencyRecord(config.gamesDb, uploadIdempotencyKey);
+      if (existingUpload) {
+        if (
+          existingUpload.game_id !== gameId ||
+          existingUpload.actor_uid !== admin.user.uid ||
+          existingUpload.request_hash !== uploadRequestHash
+        ) {
+          return jsonResponse(
+            { error: 'Idempotency key reused for a different upload session request.' },
+            409,
+            allowedOrigin,
+          );
+        }
+        await tryAppendAuditLog({
+          db: config.gamesDb,
+          makeId,
+          gameId,
+          buildId: existingUpload.build_id,
+          actorUid: admin.user.uid,
+          action: 'upload_init_replay',
+          detail: { idempotencyKey: uploadIdempotencyKey },
+          nowIso,
+        });
+        return jsonResponse(
+          JSON.parse(existingUpload.response_json) as Record<string, unknown>,
+          existingUpload.response_status,
+          allowedOrigin,
+        );
+      }
+    }
+
+    const quotaDate = utcDayKey(nowMs);
     const quotaRes = await reserveDailyBuildQuota({
       db: config.gamesDb,
-      quotaDate: utcDayKey(nowMs),
+      quotaDate,
       userId: admin.user.uid,
       byteSize: totalBytes,
       maxDailyBuilds: config.limits.maxDailyBuilds,
@@ -530,31 +725,83 @@ export async function handleGamesWorkerRequest(
     const storagePrefix = `games/${gameId}/${buildId}/`;
     const expiresAtIso = new Date(nowMs + config.limits.uploadExpirySeconds * 1000).toISOString();
 
-    await createBuildSession({
-      db: config.gamesDb,
-      gameId,
-      buildId,
-      storagePrefix,
-      entryPoint: entryCheck.path,
-      files: validatedFiles,
-      createdBy: admin.user.uid,
-      nowIso,
-      expiresAtIso,
-    });
-
-    return jsonResponse(
-      {
+    try {
+      await createBuildSession({
+        db: config.gamesDb,
         gameId,
         buildId,
         storagePrefix,
         entryPoint: entryCheck.path,
-        fileCount: validatedFiles.length,
-        totalBytes,
-        expiresAt: expiresAtIso,
-      },
-      201,
-      allowedOrigin,
-    );
+        files: validatedFiles,
+        createdBy: admin.user.uid,
+        nowIso,
+        expiresAtIso,
+      });
+    } catch (err) {
+      try {
+        await releaseDailyBuildQuota({
+          db: config.gamesDb,
+          quotaDate,
+          userId: admin.user.uid,
+          byteSize: totalBytes,
+          nowIso,
+        });
+        await tryAppendAuditLog({
+          db: config.gamesDb,
+          makeId,
+          gameId,
+          buildId,
+          actorUid: admin.user.uid,
+          action: 'upload_quota_refund',
+          detail: { byteSize: totalBytes, reason: 'create_build_session_failed' },
+          nowIso,
+        });
+      } catch {
+        // Preserve original failure so caller receives 500 via outer boundary.
+      }
+      throw err;
+    }
+
+    const responsePayload = {
+      gameId,
+      buildId,
+      storagePrefix,
+      entryPoint: entryCheck.path,
+      fileCount: validatedFiles.length,
+      totalBytes,
+      expiresAt: expiresAtIso,
+    };
+
+    if (uploadIdempotencyKey && uploadRequestHash) {
+      try {
+        await saveUploadIdempotencyRecord({
+          db: config.gamesDb,
+          idempotencyKey: uploadIdempotencyKey,
+          gameId,
+          actorUid: admin.user.uid,
+          buildId,
+          requestHash: uploadRequestHash,
+          responseStatus: 201,
+          responseJson: JSON.stringify(responsePayload),
+          nowIso,
+        });
+      } catch {
+        // Non-fatal: session is already created; avoid forcing duplicate creation.
+      }
+    }
+
+    await tryAppendAuditLog({
+      db: config.gamesDb,
+      makeId,
+      gameId,
+      buildId,
+      actorUid: admin.user.uid,
+      action: 'upload_init',
+      detail: { fileCount: validatedFiles.length, totalBytes },
+      nowIso,
+    });
+
+    return jsonResponse(responsePayload, 201, allowedOrigin);
   }
 
   // ---------------------------------------------------------------------------
@@ -647,8 +894,19 @@ export async function handleGamesWorkerRequest(
       sizeBytes: fileRow.size_bytes,
       etag: putRes.object.etag,
       nowIso,
+      enforceActiveSession: true,
     });
     if (!markRes.ok) {
+      await tryAppendAuditLog({
+        db: config.gamesDb,
+        makeId,
+        gameId,
+        buildId,
+        actorUid: admin.user.uid,
+        action: 'upload_orphan_detected',
+        detail: { path: pathCheck.path, reason: markRes.reason },
+        nowIso,
+      });
       return jsonResponse({ error: 'File upload state could not be finalized.' }, 409, allowedOrigin);
     }
 
@@ -690,6 +948,16 @@ export async function handleGamesWorkerRequest(
       );
     }
 
+    await tryAppendAuditLog({
+      db: config.gamesDb,
+      makeId,
+      gameId,
+      buildId,
+      actorUid: admin.user.uid,
+      action: 'build_finalized',
+      nowIso,
+    });
+
     return jsonResponse({ gameId, buildId, status: 'ready', finalizedAt: nowIso }, 200, allowedOrigin);
   }
 
@@ -719,6 +987,18 @@ export async function handleGamesWorkerRequest(
       buildId,
       ttlSeconds: config.limits.previewTokenTtlSeconds,
       nowSeconds,
+    });
+
+    await tryAppendAuditLog({
+      db: config.gamesDb,
+      makeId,
+      gameId,
+      buildId,
+      actorUid: admin.user.uid,
+      action: 'preview_token_minted',
+      // Store jti only — NEVER persist the raw signed preview token.
+      detail: { jti: signed.jti, expiresAt: signed.expiresAt },
+      nowIso,
     });
 
     return jsonResponse(
@@ -841,6 +1121,7 @@ export async function handleGamesWorkerRequest(
 
     const docRead = await readGameDocument({
       projectId: config.firebaseProjectId,
+      databaseId: config.firestoreDatabaseId,
       gameId,
       callerIdToken: admin.user.token,
       fetchImpl: deps.fetchImpl,
@@ -869,9 +1150,16 @@ export async function handleGamesWorkerRequest(
     // Direct publication-field writes to Firestore by authorized admins cannot be
     // completely prevented under Option A, and Firestore fencing rules do NOT solve
     // this limitation. Full enforcement requires Option B (server-side credentials).
-    const launchUrl = buildLaunchUrl(url, gameId, targetBuildId, build.entry_point);
+    const launchUrl = buildLaunchUrl(
+      url,
+      config.canonicalDeliveryOrigin,
+      gameId,
+      targetBuildId,
+      build.entry_point,
+    );
     const commitRes = await commitGamePublishUpdate({
       projectId: config.firebaseProjectId,
+      databaseId: config.firestoreDatabaseId,
       gameId,
       callerIdToken: admin.user.token,
       expectedUpdateTime: docRead.doc.updateTime,
@@ -967,6 +1255,16 @@ export async function handleGamesWorkerRequest(
     });
 
     if (!confirmRes.ok) {
+      await tryAppendAuditLog({
+        db: config.gamesDb,
+        makeId,
+        gameId,
+        buildId: targetBuildId,
+        actorUid: admin.user.uid,
+        action: 'publish_confirm_failed',
+        detail: { fencingToken: lockRes.fencingToken, idempotencyKey, reason: confirmRes.reason },
+        nowIso,
+      });
       return jsonResponse(
         { error: 'Stale fencing token detected during D1 confirmation.', code: confirmRes.reason },
         409,
@@ -1044,6 +1342,7 @@ export async function handleGamesWorkerRequest(
 
     const docRead = await readGameDocument({
       projectId: config.firebaseProjectId,
+      databaseId: config.firestoreDatabaseId,
       gameId,
       callerIdToken: admin.user.token,
       fetchImpl: deps.fetchImpl,
@@ -1068,6 +1367,7 @@ export async function handleGamesWorkerRequest(
 
     const commitRes = await commitGamePublishUpdate({
       projectId: config.firebaseProjectId,
+      databaseId: config.firestoreDatabaseId,
       gameId,
       callerIdToken: admin.user.token,
       expectedUpdateTime: docRead.doc.updateTime,
@@ -1145,20 +1445,80 @@ export async function handleGamesWorkerRequest(
       fencingToken: lockRes.fencingToken,
       idempotencyKey,
     };
-    const confirmRes = await confirmUnpublishOperation({
-      db: config.gamesDb,
-      gameId,
-      fencingToken: lockRes.fencingToken,
-      idempotencyKey,
-      previousBuildId: lockRes.lock.previous_build_id,
-      firestoreUpdateTime: commitRes.updateTime,
-      outcome: 'committed',
-      responseStatus: 200,
-      responseJson: JSON.stringify(responsePayload),
-      nowIso,
-    });
+    let confirmRes: { ok: true } | { ok: false; reason: 'stale_fencing_token' };
+    try {
+      confirmRes = await confirmUnpublishOperation({
+        db: config.gamesDb,
+        gameId,
+        fencingToken: lockRes.fencingToken,
+        idempotencyKey,
+        previousBuildId: lockRes.lock.previous_build_id,
+        firestoreUpdateTime: commitRes.updateTime,
+        outcome: 'committed',
+        responseStatus: 200,
+        responseJson: JSON.stringify(responsePayload),
+        nowIso,
+      });
+    } catch {
+      try {
+        await markOperationAmbiguous({
+          db: config.gamesDb,
+          gameId,
+          fencingToken: lockRes.fencingToken,
+          idempotencyKey,
+          pauseDelivery: true,
+          reason: 'unpublish_confirm_exception',
+          nowIso,
+        });
+      } catch {
+        // Best-effort fail-closed pause before returning error.
+      }
+      await tryAppendAuditLog({
+        db: config.gamesDb,
+        makeId,
+        gameId,
+        buildId: lockRes.lock.previous_build_id,
+        actorUid: admin.user.uid,
+        action: 'unpublish_confirm_failed',
+        detail: { fencingToken: lockRes.fencingToken, idempotencyKey, reason: 'exception' },
+        nowIso,
+      });
+      return jsonResponse(
+        {
+          error: 'Unpublish committed to Firestore but D1 confirmation failed; run reconcile.',
+          code: 'unpublish_confirm_failed',
+          fencingToken: lockRes.fencingToken,
+          idempotencyKey,
+        },
+        503,
+        allowedOrigin,
+      );
+    }
 
     if (!confirmRes.ok) {
+      try {
+        await markOperationAmbiguous({
+          db: config.gamesDb,
+          gameId,
+          fencingToken: lockRes.fencingToken,
+          idempotencyKey,
+          pauseDelivery: true,
+          reason: confirmRes.reason,
+          nowIso,
+        });
+      } catch {
+        // Best-effort fail-closed pause before returning conflict.
+      }
+      await tryAppendAuditLog({
+        db: config.gamesDb,
+        makeId,
+        gameId,
+        buildId: lockRes.lock.previous_build_id,
+        actorUid: admin.user.uid,
+        action: 'unpublish_confirm_failed',
+        detail: { fencingToken: lockRes.fencingToken, idempotencyKey, reason: confirmRes.reason },
+        nowIso,
+      });
       return jsonResponse(
         { error: 'Stale fencing token detected during unpublish confirmation.', code: confirmRes.reason },
         409,
@@ -1205,6 +1565,7 @@ export async function handleGamesWorkerRequest(
     // Step 1: Read authoritative Firestore state before taking any action.
     const docRead = await readGameDocument({
       projectId: config.firebaseProjectId,
+      databaseId: config.firestoreDatabaseId,
       gameId,
       callerIdToken: admin.user.token,
       fetchImpl: deps.fetchImpl,

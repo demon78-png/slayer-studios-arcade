@@ -57,7 +57,7 @@ export async function signPreviewToken(options: {
   ttlSeconds: number;
   nowSeconds?: number;
   jti?: string;
-}): Promise<{ token: string; expiresAt: number }> {
+}): Promise<{ token: string; expiresAt: number; jti: string }> {
   if (!ID_PATTERN.test(options.gameId) || !ID_PATTERN.test(options.buildId)) {
     throw new Error('Invalid gameId or buildId for preview token.');
   }
@@ -80,7 +80,7 @@ export async function signPreviewToken(options: {
   const key = await importHmacKey(options.secret);
   const sigBuffer = await crypto.subtle.sign('HMAC', key, new TextEncoder().encode(payloadB64));
   const sigB64 = bytesToBase64Url(new Uint8Array(sigBuffer));
-  return { token: `${payloadB64}.${sigB64}`, expiresAt };
+  return { token: `${payloadB64}.${sigB64}`, expiresAt, jti: payload.jti };
 }
 
 export type VerifyPreviewTokenResult =

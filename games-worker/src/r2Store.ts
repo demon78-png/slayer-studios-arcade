@@ -417,7 +417,10 @@ export async function putImmutableVerifiedObject(options: {
     putResult = await bucket.put(objectKey, fixed.readable, {
       sha256: expectedSha256Hex,
       onlyIf: { etagDoesNotMatch: '*' },
-      httpMetadata: { contentType },
+      httpMetadata: {
+        contentType,
+        cacheControl: 'private, max-age=300',
+      },
     });
   } catch (error) {
     pipeAbort.abort('r2_put_rejected');

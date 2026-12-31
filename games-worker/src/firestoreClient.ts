@@ -74,8 +74,8 @@ function encodeInt(value: number | null): FirestoreValue {
   return value === null ? { nullValue: null } : { integerValue: String(value) };
 }
 
-function gameDocPath(projectId: string, gameId: string): string {
-  return `projects/${projectId}/databases/(default)/documents/games/${gameId}`;
+function gameDocPath(projectId: string, gameId: string, databaseId: string = '(default)'): string {
+  return `projects/${projectId}/databases/${databaseId}/documents/games/${gameId}`;
 }
 
 /**
@@ -93,6 +93,7 @@ function gameDocPath(projectId: string, gameId: string): string {
  */
 export async function readGameDocument(options: {
   projectId: string;
+  databaseId?: string;
   gameId: string;
   callerIdToken: string;
   fetchImpl?: typeof fetch;
@@ -100,7 +101,8 @@ export async function readGameDocument(options: {
 }): Promise<ReadGameResult> {
   const fetchImpl = options.fetchImpl ?? fetch;
   const timeoutMs = options.timeoutMs ?? FIRESTORE_REST_TIMEOUT_MS;
-  const url = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(options.projectId)}/databases/(default)/documents/games/${encodeURIComponent(options.gameId)}`;
+  const databaseId = options.databaseId?.trim() || '(default)';
+  const url = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(options.projectId)}/databases/${encodeURIComponent(databaseId)}/documents/games/${encodeURIComponent(options.gameId)}`;
 
   let response: Response;
   try {
@@ -191,6 +193,7 @@ const OPAQUE_PUBLISH_OP_ID_PATTERN = /^[a-zA-Z0-9._-]{8,128}$/;
  */
 export async function commitGamePublishUpdate(options: {
   projectId: string;
+  databaseId?: string;
   gameId: string;
   callerIdToken: string;
   expectedUpdateTime: string;
@@ -200,7 +203,8 @@ export async function commitGamePublishUpdate(options: {
 }): Promise<CommitGamePublishResult> {
   const fetchImpl = options.fetchImpl ?? fetch;
   const timeoutMs = options.timeoutMs ?? FIRESTORE_REST_TIMEOUT_MS;
-  const url = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(options.projectId)}/databases/(default)/documents:commit`;
+  const databaseId = options.databaseId?.trim() || '(default)';
+  const url = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(options.projectId)}/databases/${encodeURIComponent(databaseId)}/documents:commit`;
 
   if (!OPAQUE_PUBLISH_OP_ID_PATTERN.test(options.payload.publishOperationId)) {
     return {
@@ -260,7 +264,7 @@ export async function commitGamePublishUpdate(options: {
     writes: [
       {
         update: {
-          name: gameDocPath(options.projectId, options.gameId),
+          name: gameDocPath(options.projectId, options.gameId, databaseId),
           fields,
         },
         updateMask: {

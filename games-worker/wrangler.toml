@@ -10,6 +10,7 @@ compatibility_date = "2026-12-01"
 # - Upload limits and quotas below are PROVISIONAL proposals until approved.
 [vars]
 FIREBASE_PROJECT_ID = "slayer-studio-arcade"
+FIRESTORE_DATABASE_ID = "(default)"
 ALLOWED_ORIGINS = "https://demon78-png.github.io"
 GAME_UPLOADS_ENABLED = "false"
 MAX_ZIP_BYTES = "52428800"
@@ -22,6 +23,10 @@ UPLOAD_EXPIRY_SECONDS = "3600"
 PREVIEW_TOKEN_TTL_SECONDS = "900"
 MAX_DAILY_BUILDS = "5"
 MAX_DAILY_BYTES = "209715200"
+GC_GRACE_SECONDS = "86400"
+# Optional: pin launchUrl origin instead of using requestUrl.origin
+# CANONICAL_DELIVERY_ORIGIN = "https://games.example.com"
+# Note: Do NOT log raw /preview/:token/* paths if enabling Worker Logpush/observability.
 
 # ---------------------------------------------------------------------------
 # Staging environment (private R2 + dedicated D1, completely isolated from media-worker).
@@ -31,6 +36,7 @@ name = "slayer-arcade-games-worker-staging"
 
 [env.staging.vars]
 FIREBASE_PROJECT_ID = "slayer-studio-arcade"
+FIRESTORE_DATABASE_ID = "(default)"
 ALLOWED_ORIGINS = "https://demon78-png.github.io"
 GAME_UPLOADS_ENABLED = "false"
 MAX_ZIP_BYTES = "52428800"
@@ -43,6 +49,7 @@ UPLOAD_EXPIRY_SECONDS = "3600"
 PREVIEW_TOKEN_TTL_SECONDS = "900"
 MAX_DAILY_BUILDS = "5"
 MAX_DAILY_BYTES = "209715200"
+GC_GRACE_SECONDS = "86400"
 
 # Uncomment only after explicit approval, billing review, and staging provisioning:
 # [[env.staging.r2_buckets]]
@@ -63,6 +70,7 @@ name = "slayer-arcade-games-worker-prod"
 
 [env.production.vars]
 FIREBASE_PROJECT_ID = "slayer-studio-arcade"
+FIRESTORE_DATABASE_ID = "(default)"
 ALLOWED_ORIGINS = "https://demon78-png.github.io"
 GAME_UPLOADS_ENABLED = "false"
 MAX_ZIP_BYTES = "52428800"
@@ -75,6 +83,7 @@ UPLOAD_EXPIRY_SECONDS = "3600"
 PREVIEW_TOKEN_TTL_SECONDS = "900"
 MAX_DAILY_BUILDS = "20"
 MAX_DAILY_BYTES = "1073741824"
+GC_GRACE_SECONDS = "86400"
 
 # Uncomment only after explicit approval, billing review, and production provisioning:
 # [[env.production.r2_buckets]]

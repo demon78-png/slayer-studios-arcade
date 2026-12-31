@@ -330,6 +330,7 @@ export async function checkIsAdminDetailed(
   fetchImpl: typeof fetch = fetch,
   timeoutMs: number = FIRESTORE_AUTH_TIMEOUT_MS,
   bootstrapOwnerEmail?: string | null,
+  databaseId: string = '(default)',
 ): Promise<AdminCheckResult> {
   if (!user.emailVerified) {
     return { ok: true, isAdmin: false };
@@ -350,7 +351,7 @@ export async function checkIsAdminDetailed(
   try {
     response = await fetchWithTimeout(
       fetchImpl,
-      `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(projectId)}/databases/(default)/documents/staffRoles/${encodeURIComponent(user.uid)}`,
+      `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(projectId)}/databases/${encodeURIComponent(databaseId)}/documents/staffRoles/${encodeURIComponent(user.uid)}`,
       {
         method: 'GET',
         headers: { Authorization: `Bearer ${user.token}` },

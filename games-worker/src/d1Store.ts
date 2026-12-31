@@ -1,4 +1,6 @@
 import type {
+  AuditEventAction,
+  AuditLogRow,
   D1DatabaseLike,
   GameBuildFileRow,
   GameBuildRow,
@@ -9,6 +11,7 @@ import type {
   GamePublishStateRow,
   PublishOperationOutcome,
   PublishOperationType,
+  UploadIdempotencyRow,
   UploadManifestFileInput,
 } from './types';
 
@@ -281,7 +284,8 @@ export async function confirmPublishOperation(options: {
       .bind(gameId, fencingToken, idempotencyKey),
   ];
 
-  // If the lock delete is guarded at the front, verify it matched before interpreting confirmation.
+  // Guarded updates execute inside one atomic D1 batch and verify the lock row still matches
+  // before deleting it as the final statement.
   const results = await db.batch([
     db
       .prepare(
@@ -544,6 +548,32 @@ export async function reserveDailyBuildQuota(options: {
   return { ok: true };
 }
 
+/**
+ * Refunds a previously reserved daily build quota entry when build session
+ * creation fails before the upload session becomes active. Floored at zero.
+ */
+export async function releaseDailyBuildQuota(options: {
+  db: D1DatabaseLike;
+  quotaDate: string;
+  userId: string;
+  byteSize: number;
+  nowIso: string;
+}): Promise<void> {
+  const { db, quotaDate, userId, byteSize, nowIso } = options;
+  await db.batch([
+    db
+      .prepare(
+        "UPDATE game_quotas SET build_count = MAX(0, build_count - 1), byte_count = MAX(0, byte_count - ?), updated_at = ? WHERE quota_date = ? AND scope = 'global' AND subject_id = '__global__'",
+      )
+      .bind(byteSize, nowIso, quotaDate),
+    db
+      .prepare(
+        "UPDATE game_quotas SET build_count = MAX(0, build_count - 1), byte_count = MAX(0, byte_count - ?), updated_at = ? WHERE quota_date = ? AND scope = 'user' AND subject_id = ?",
+      )
+      .bind(byteSize, nowIso, quotaDate, userId),
+  ]);
+}
+
 export async function getBuild(
   db: D1DatabaseLike,
   gameId: string,
@@ -627,15 +657,19 @@ export async function markBuildFileUploaded(options: {
   sizeBytes: number;
   etag: string;
   nowIso: string;
+  enforceActiveSession?: boolean;
 }): Promise<{ ok: true } | { ok: false; reason: 'already_uploaded_or_missing' }> {
-  const { db, buildId, normalizedPath, sizeBytes, etag, nowIso } = options;
+  const { db, buildId, normalizedPath, sizeBytes, etag, nowIso, enforceActiveSession } = options;
+
+  const fileUpdateSql = enforceActiveSession
+    ? "UPDATE game_build_files SET etag = ?, uploaded_at = ? WHERE build_id = ? AND path = ? AND uploaded_at IS NULL AND EXISTS (SELECT 1 FROM game_builds WHERE build_id = ? AND status = 'uploading' AND expires_at >= ?)"
+    : 'UPDATE game_build_files SET etag = ?, uploaded_at = ? WHERE build_id = ? AND path = ? AND uploaded_at IS NULL';
+  const fileUpdateStmt = enforceActiveSession
+    ? db.prepare(fileUpdateSql).bind(etag, nowIso, buildId, normalizedPath, buildId, nowIso)
+    : db.prepare(fileUpdateSql).bind(etag, nowIso, buildId, normalizedPath);
 
   const results = await db.batch([
-    db
-      .prepare(
-        'UPDATE game_build_files SET etag = ?, uploaded_at = ? WHERE build_id = ? AND path = ? AND uploaded_at IS NULL',
-      )
-      .bind(etag, nowIso, buildId, normalizedPath),
+    fileUpdateStmt,
     db
       .prepare(
         'UPDATE game_builds SET uploaded_file_count = uploaded_file_count + 1, uploaded_total_bytes = uploaded_total_bytes + ? WHERE build_id = ? AND EXISTS (SELECT 1 FROM game_build_files WHERE build_id = ? AND path = ? AND etag = ? AND uploaded_at = ?)',
@@ -678,9 +712,9 @@ export async function finalizeBuild(options: {
 
   const result = await options.db
     .prepare(
-      "UPDATE game_builds SET status = 'ready', finalized_at = ? WHERE game_id = ? AND build_id = ? AND status = 'uploading'",
+      "UPDATE game_builds SET status = 'ready', finalized_at = ? WHERE game_id = ? AND build_id = ? AND status = 'uploading' AND uploaded_file_count = expected_file_count AND uploaded_total_bytes = expected_total_bytes AND NOT EXISTS (SELECT 1 FROM game_build_files WHERE build_id = ? AND uploaded_at IS NULL)",
     )
-    .bind(options.nowIso, options.gameId, options.buildId)
+    .bind(options.nowIso, options.gameId, options.buildId, options.buildId)
     .run();
 
   if (changesOf(result) !== 1) {
@@ -728,4 +762,176 @@ export async function getPreviewableBuildFile(
     )
     .bind(gameId, buildId, normalizedPath)
     .first<GameBuildFileRow>();
+}
+
+export async function appendAuditLog(options: {
+  db: D1DatabaseLike;
+  auditId: string;
+  gameId?: string | null;
+  buildId?: string | null;
+  actorUid?: string | null;
+  action: AuditEventAction;
+  detail?: Record<string, unknown> | null;
+  nowIso: string;
+}): Promise<void> {
+  const detailJson = options.detail ? JSON.stringify(options.detail) : null;
+  await options.db
+    .prepare(
+      'INSERT INTO audit_logs (audit_id, game_id, build_id, actor_uid, action, detail_json, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)',
+    )
+    .bind(
+      options.auditId,
+      options.gameId ?? null,
+      options.buildId ?? null,
+      options.actorUid ?? null,
+      options.action,
+      detailJson,
+      options.nowIso,
+    )
+    .run();
+}
+
+export async function listAuditLogs(
+  db: D1DatabaseLike,
+  gameId: string,
+  limit = 100,
+): Promise<AuditLogRow[]> {
+  const safeLimit = Math.max(1, Math.min(500, Math.floor(limit)));
+  const res = await db
+    .prepare(
+      'SELECT audit_id, game_id, build_id, actor_uid, action, detail_json, created_at FROM audit_logs WHERE game_id = ? ORDER BY created_at DESC LIMIT ?',
+    )
+    .bind(gameId, safeLimit)
+    .all<AuditLogRow>();
+  return res.results ?? [];
+}
+
+export async function getUploadIdempotencyRecord(
+  db: D1DatabaseLike,
+  idempotencyKey: string,
+): Promise<UploadIdempotencyRow | null> {
+  return db
+    .prepare(
+      'SELECT idempotency_key, game_id, actor_uid, build_id, request_hash, response_status, response_json, created_at FROM game_upload_idempotency WHERE idempotency_key = ?',
+    )
+    .bind(idempotencyKey)
+    .first<UploadIdempotencyRow>();
+}
+
+export async function saveUploadIdempotencyRecord(options: {
+  db: D1DatabaseLike;
+  idempotencyKey: string;
+  gameId: string;
+  actorUid: string;
+  buildId: string;
+  requestHash: string;
+  responseStatus: number;
+  responseJson: string;
+  nowIso: string;
+}): Promise<void> {
+  await options.db
+    .prepare(
+      'INSERT OR IGNORE INTO game_upload_idempotency (idempotency_key, game_id, actor_uid, build_id, request_hash, response_status, response_json, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
+    )
+    .bind(
+      options.idempotencyKey,
+      options.gameId,
+      options.actorUid,
+      options.buildId,
+      options.requestHash,
+      options.responseStatus,
+      options.responseJson,
+      options.nowIso,
+    )
+    .run();
+}
+
+export async function listExpiredUploadingBuilds(
+  db: D1DatabaseLike,
+  nowIso: string,
+  limit = 50,
+): Promise<GameBuildRow[]> {
+  const safeLimit = Math.max(1, Math.min(200, Math.floor(limit)));
+  const res = await db
+    .prepare(
+      "SELECT build_id, game_id, storage_prefix, entry_point, status, publish_fencing_token, expected_file_count, expected_total_bytes, uploaded_file_count, uploaded_total_bytes, created_by, created_at, finalized_at, expires_at, published_at FROM game_builds WHERE status = 'uploading' AND expires_at < ? ORDER BY expires_at ASC LIMIT ?",
+    )
+    .bind(nowIso, safeLimit)
+    .all<GameBuildRow>();
+  return res.results ?? [];
+}
+
+export async function markBuildFailed(options: {
+  db: D1DatabaseLike;
+  gameId: string;
+  buildId: string;
+}): Promise<boolean> {
+  const res = await options.db
+    .prepare(
+      "UPDATE game_builds SET status = 'failed' WHERE game_id = ? AND build_id = ? AND status = 'uploading'",
+    )
+    .bind(options.gameId, options.buildId)
+    .run();
+  return changesOf(res) === 1;
+}
+
+/**
+ * Returns ONLY 'failed' builds whose expires_at is strictly older than graceCutoffIso
+ * and that have not already been tombstoned. Never selects ready, published,
+ * archived, or unpublished builds.
+ */
+export async function listGcCandidateBuilds(
+  db: D1DatabaseLike,
+  graceCutoffIso: string,
+  limit = 25,
+): Promise<GameBuildRow[]> {
+  const safeLimit = Math.max(1, Math.min(100, Math.floor(limit)));
+  const res = await db
+    .prepare(
+      "SELECT b.build_id, b.game_id, b.storage_prefix, b.entry_point, b.status, b.publish_fencing_token, b.expected_file_count, b.expected_total_bytes, b.uploaded_file_count, b.uploaded_total_bytes, b.created_by, b.created_at, b.finalized_at, b.expires_at, b.published_at FROM game_builds b LEFT JOIN game_build_gc_tombstones t ON t.build_id = b.build_id WHERE b.status = 'failed' AND b.expires_at < ? AND t.build_id IS NULL ORDER BY b.expires_at ASC LIMIT ?",
+    )
+    .bind(graceCutoffIso, safeLimit)
+    .all<GameBuildRow>();
+  return res.results ?? [];
+}
+
+export async function listBuildFileObjectKeys(
+  db: D1DatabaseLike,
+  buildId: string,
+): Promise<string[]> {
+  const res = await db
+    .prepare('SELECT object_key FROM game_build_files WHERE build_id = ?')
+    .bind(buildId)
+    .all<{ object_key: string }>();
+  return (res.results ?? []).map((row) => row.object_key);
+}
+
+export async function recordBuildGcTombstone(options: {
+  db: D1DatabaseLike;
+  buildId: string;
+  gameId: string;
+  deletedObjectCount: number;
+  nowIso: string;
+}): Promise<void> {
+  await options.db
+    .prepare(
+      'INSERT OR IGNORE INTO game_build_gc_tombstones (build_id, game_id, deleted_object_count, purged_at) VALUES (?, ?, ?, ?)',
+    )
+    .bind(options.buildId, options.gameId, options.deletedObjectCount, options.nowIso)
+    .run();
+}
+
+export async function listExpiredPublishLocks(
+  db: D1DatabaseLike,
+  nowIso: string,
+  limit = 50,
+): Promise<GamePublishLockRow[]> {
+  const safeLimit = Math.max(1, Math.min(200, Math.floor(limit)));
+  const res = await db
+    .prepare(
+      'SELECT game_id, fencing_token, idempotency_key, operation_type, target_build_id, previous_build_id, previous_status, locked_by, lock_acquired_at, lock_expires_at FROM game_publish_locks WHERE lock_expires_at < ? ORDER BY lock_expires_at ASC LIMIT ?',
+    )
+    .bind(nowIso, safeLimit)
+    .all<GamePublishLockRow>();
+  return res.results ?? [];
 }
