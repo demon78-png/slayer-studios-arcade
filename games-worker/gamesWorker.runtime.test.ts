@@ -90,6 +90,68 @@ interface MiniflareInstance {
   dispose(): Promise<void>;
 }
 
+function splitSqlStatements(sql: string): string[] {
+  const statements: string[] = [];
+  let current = '';
+  let inSingleQuote = false;
+  let inLineComment = false;
+
+  for (let i = 0; i < sql.length; i++) {
+    const ch = sql[i]!;
+    const next = sql[i + 1];
+
+    if (inLineComment) {
+      if (ch === '\n') {
+        inLineComment = false;
+        current += '\n';
+      }
+      continue;
+    }
+
+    if (inSingleQuote) {
+      current += ch;
+      if (ch === "'") {
+        if (next === "'") {
+          current += next;
+          i++;
+        } else {
+          inSingleQuote = false;
+        }
+      }
+      continue;
+    }
+
+    if (ch === '-' && next === '-') {
+      inLineComment = true;
+      i++;
+      continue;
+    }
+
+    if (ch === "'") {
+      inSingleQuote = true;
+      current += ch;
+      continue;
+    }
+
+    if (ch === ';') {
+      const trimmed = current.trim();
+      if (trimmed.length > 0) {
+        statements.push(trimmed);
+      }
+      current = '';
+      continue;
+    }
+
+    current += ch;
+  }
+
+  const tail = current.trim();
+  if (tail.length > 0) {
+    statements.push(tail);
+  }
+  return statements;
+}
+
 describe('games-worker native workerd / Miniflare runtime verification', () => {
   let mf: MiniflareInstance;
   let mfDisabled: MiniflareInstance;
@@ -263,7 +325,11 @@ export default {
 
     db = await mf.getD1Database('GAMES_DB', 'games-rt-enabled');
     bucket = await mf.getR2Bucket('GAMES_BUCKET', 'games-rt-enabled');
-    await db.exec(migrationSql);
+    const migrationStatements = splitSqlStatements(migrationSql);
+    if (migrationStatements.length === 0) {
+      throw new Error('Parsed 0 SQL statements from games-worker/migrations/0001_initial.sql');
+    }
+    await db.batch(migrationStatements.map((stmt) => db.prepare(stmt)));
   }, 30_000);
 
   afterAll(async () => {
@@ -748,6 +814,90 @@ export default {
       // Traversal & unknown paths blocked
       expect((await mf.dispatchFetch('https://games.workers.dev/g/rt-deliv/bld_pub/assets/..%2fsecret.html')).status).toBe(400);
       expect((await mf.dispatchFetch('https://games.workers.dev/g/rt-deliv/bld_pub/missing.js')).status).toBe(404);
+    },
+    TEST_TIMEOUT_MS,
+  );
+
+  // ---------------------------------------------------------------------------
+  // 5. D1 migration schema & constraint integrity regression test
+  // ---------------------------------------------------------------------------
+  it(
+    'applies complete 0001_initial.sql atomically with all tables, indexes, and constraints',
+    async () => {
+      const tableRes = await db
+        .prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' AND name NOT LIKE '_cf_%' ORDER BY name")
+        .all<{ name: string }>();
+      expect((tableRes.results ?? []).map((r) => r.name)).toEqual([
+        'game_build_files',
+        'game_builds',
+        'game_idempotency_keys',
+        'game_publish_locks',
+        'game_publish_operations',
+        'game_publish_state',
+        'game_quotas',
+      ]);
+
+      const indexRes = await db
+        .prepare("SELECT name FROM sqlite_master WHERE type = 'index' AND name LIKE 'idx_%' ORDER BY name")
+        .all<{ name: string }>();
+      expect((indexRes.results ?? []).map((r) => r.name)).toEqual([
+        'idx_game_builds_game_status',
+        'idx_game_publish_locks_expires',
+        'idx_game_publish_ops_game_created',
+      ]);
+
+      // Confirm line-71 comment semicolon did not truncate game_builds DDL
+      const colsRes = await db
+        .prepare('PRAGMA table_info(game_builds)')
+        .all<{ name: string }>();
+      const colNames = (colsRes.results ?? []).map((c) => c.name);
+      expect(colNames).toContain('publish_fencing_token');
+      expect(colNames).toContain('published_at');
+
+      // CHECK constraint rejects invalid game_publish_state.status
+      await expect(
+        db
+          .prepare("INSERT INTO game_publish_state (game_id, last_fencing_token, status, updated_at) VALUES ('chk-bad', 0, 'invalid', '2026-01-01T00:00:00Z')")
+          .run(),
+      ).rejects.toThrow();
+
+      // FOREIGN KEY constraint rejects orphan game_publish_locks row
+      await expect(
+        db
+          .prepare(
+            "INSERT INTO game_publish_locks (game_id, fencing_token, idempotency_key, operation_type, locked_by, lock_acquired_at, lock_expires_at) VALUES ('missing-game', 1, 'idem-fk-fail', 'publish', 'u1', '2026-01-01T00:00:00Z', '2026-01-01T00:05:00Z')",
+          )
+          .run(),
+      ).rejects.toThrow();
+
+      // UNIQUE constraint rejects duplicate idempotency_key across games
+      const nowIso = '2026-01-01T00:00:00Z';
+      await db.batch([
+        db
+          .prepare("INSERT INTO game_publish_state (game_id, last_fencing_token, status, updated_at) VALUES ('uniq-a', 1, 'draft', ?)")
+          .bind(nowIso),
+        db
+          .prepare("INSERT INTO game_publish_state (game_id, last_fencing_token, status, updated_at) VALUES ('uniq-b', 1, 'draft', ?)")
+          .bind(nowIso),
+        db
+          .prepare(
+            "INSERT INTO game_publish_locks (game_id, fencing_token, idempotency_key, operation_type, locked_by, lock_acquired_at, lock_expires_at) VALUES ('uniq-a', 1, 'idem-dup-check', 'publish', 'u1', ?, ?)",
+          )
+          .bind(nowIso, nowIso),
+      ]);
+      await expect(
+        db
+          .prepare(
+            "INSERT INTO game_publish_locks (game_id, fencing_token, idempotency_key, operation_type, locked_by, lock_acquired_at, lock_expires_at) VALUES ('uniq-b', 1, 'idem-dup-check', 'publish', 'u1', ?, ?)",
+          )
+          .bind(nowIso, nowIso),
+      ).rejects.toThrow();
+
+      // Clean up test rows
+      await db.batch([
+        db.prepare("DELETE FROM game_publish_locks WHERE game_id IN ('uniq-a', 'uniq-b')"),
+        db.prepare("DELETE FROM game_publish_state WHERE game_id IN ('uniq-a', 'uniq-b')"),
+      ]);
     },
     TEST_TIMEOUT_MS,
   );

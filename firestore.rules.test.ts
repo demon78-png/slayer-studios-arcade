@@ -1399,5 +1399,125 @@ describe('Slayer Arcade Firestore Rules — M12 Phase 2B.2 Extended Security Ver
       }),
     );
   });
+
+  it('4G: handles publish, metadata edit, +10/+11 fencing, and unpublish on a 6-screenshot game for verified staff admin and owner', async () => {
+    await seedStaffRoles();
+    const ownerDb = testEnv.authenticatedContext('owner_1', OWNER_CTX).firestore();
+    const staffAdminDb = testEnv.authenticatedContext('staff_admin_1', STAFF_ADMIN_CTX).firestore();
+    await seedBaseGame('six-shot-pub', {
+      status: 'unpublished',
+      launchUrl: null,
+      screenshots: sixValidScreenshotUrls(),
+      screenshotPublicIds: sixValidScreenshotPublicIds(),
+    });
+
+    // Verified staff admin publishes a game that already holds 6 screenshots + 6 publicIds.
+    await assertSucceeds(
+      updateDoc(doc(staffAdminDb, 'games', 'six-shot-pub'), {
+        status: 'published',
+        activeBuildId: 'bld_ss_1',
+        launchUrl: 'https://games.workers.dev/g/six-shot-pub/bld_ss_1/index.html',
+        buildSizeBytes: 1024,
+        buildFileCount: 4,
+        publishedAt: serverTimestamp(),
+        publishOperationId: 'idem_ss_pub_001',
+        publishFencingToken: 1,
+        updatedAt: serverTimestamp(),
+      }),
+    );
+
+    // Owner updates ordinary metadata on the fenced 6-screenshot game without touching pub fields.
+    await assertSucceeds(
+      updateDoc(doc(ownerDb, 'games', 'six-shot-pub'), {
+        title: 'Six Shot Updated',
+        updatedAt: serverTimestamp(),
+      }),
+    );
+
+    // Branch B still rejects insecure launchUrl, missing metrics, and shadow keys on 6-screenshot games.
+    await assertFails(
+      updateDoc(doc(staffAdminDb, 'games', 'six-shot-pub'), {
+        status: 'published',
+        activeBuildId: 'bld_ss_bad_http',
+        launchUrl: 'http://games.workers.dev/g/six-shot-pub/bld_ss_bad_http/index.html',
+        buildSizeBytes: 1024,
+        buildFileCount: 4,
+        publishedAt: serverTimestamp(),
+        publishOperationId: 'idem_ss_bad_http',
+        publishFencingToken: 2,
+        updatedAt: serverTimestamp(),
+      }),
+    );
+    await assertFails(
+      updateDoc(doc(staffAdminDb, 'games', 'six-shot-pub'), {
+        status: 'published',
+        activeBuildId: 'bld_ss_bad_metrics',
+        launchUrl: 'https://games.workers.dev/g/six-shot-pub/bld_ss_bad_metrics/index.html',
+        buildSizeBytes: null,
+        buildFileCount: 4,
+        publishedAt: serverTimestamp(),
+        publishOperationId: 'idem_ss_bad_metrics',
+        publishFencingToken: 2,
+        updatedAt: serverTimestamp(),
+      }),
+    );
+    await assertFails(
+      updateDoc(doc(staffAdminDb, 'games', 'six-shot-pub'), {
+        status: 'published',
+        activeBuildId: 'bld_ss_bad_shadow',
+        launchUrl: 'https://games.workers.dev/g/six-shot-pub/bld_ss_bad_shadow/index.html',
+        buildSizeBytes: 1024,
+        buildFileCount: 4,
+        publishedAt: serverTimestamp(),
+        publishOperationId: 'idem_ss_bad_shadow',
+        publishFencingToken: 2,
+        storagePrefix: 'games/six-shot-pub/bld_ss_bad_shadow/',
+        updatedAt: serverTimestamp(),
+      }),
+    );
+
+    // Exact +10 step (1 -> 11) succeeds for verified staff admin; +11 (11 -> 22) fails.
+    await assertSucceeds(
+      updateDoc(doc(staffAdminDb, 'games', 'six-shot-pub'), {
+        status: 'published',
+        activeBuildId: 'bld_ss_11',
+        launchUrl: 'https://games.workers.dev/g/six-shot-pub/bld_ss_11/index.html',
+        buildSizeBytes: 2048,
+        buildFileCount: 6,
+        publishedAt: serverTimestamp(),
+        publishOperationId: 'idem_ss_pub_011',
+        publishFencingToken: 11,
+        updatedAt: serverTimestamp(),
+      }),
+    );
+    await assertFails(
+      updateDoc(doc(staffAdminDb, 'games', 'six-shot-pub'), {
+        status: 'published',
+        activeBuildId: 'bld_ss_22',
+        launchUrl: 'https://games.workers.dev/g/six-shot-pub/bld_ss_22/index.html',
+        buildSizeBytes: 2048,
+        buildFileCount: 6,
+        publishedAt: serverTimestamp(),
+        publishOperationId: 'idem_ss_pub_022',
+        publishFencingToken: 22,
+        updatedAt: serverTimestamp(),
+      }),
+    );
+
+    // Verified staff admin cleanly unpublishes the 6-screenshot game.
+    await assertSucceeds(
+      updateDoc(doc(staffAdminDb, 'games', 'six-shot-pub'), {
+        status: 'unpublished',
+        activeBuildId: null,
+        launchUrl: null,
+        buildSizeBytes: null,
+        buildFileCount: null,
+        publishedAt: null,
+        publishOperationId: 'idem_ss_unpub_012',
+        publishFencingToken: 12,
+        updatedAt: serverTimestamp(),
+      }),
+    );
+  });
 });
 

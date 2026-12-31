@@ -35,10 +35,14 @@ service cloud.firestore {
       return isVerifiedUser() && request.auth.uid == userId;
     }
 
+    function isBootstrappedOwnerEmail() {
+      return request.auth.token.email == 'danny2010qwert@gmail.com';
+    }
+
     // Bootstrapped owner requires verified email to resist email-spoofing attacks.
     function isBootstrappedOwner() {
       return isVerifiedUser()
-        && request.auth.token.email == 'danny2010qwert@gmail.com';
+        && isBootstrappedOwnerEmail();
     }
 
     function hasStaffAdminRole() {
@@ -47,26 +51,23 @@ service cloud.firestore {
     }
 
     function isAdmin() {
-      return isVerifiedUser() && (isBootstrappedOwner() || hasStaffAdminRole());
+      return isVerifiedUser() && (isBootstrappedOwnerEmail() || hasStaffAdminRole());
     }
 
     function isValidId(id) {
       return id is string
-        && id.size() >= 1
         && id.size() <= 128
         && id.matches('^[a-zA-Z0-9_\\-]+$');
     }
 
     function isValidSlug(slug) {
       return slug is string
-        && slug.size() >= 1
         && slug.size() <= 80
         && slug.matches('^[a-z0-9]+(?:-[a-z0-9]+)*$');
     }
 
     function isValidHttpsUrl(url) {
       return url is string
-        && url.size() >= 8
         && url.size() <= 500
         && url.matches('^https://[^\\s<>"\']+$');
     }
@@ -85,7 +86,6 @@ service cloud.firestore {
 
     function isValidCloudinaryPublicId(id) {
       return id is string
-        && id.size() >= 1
         && id.size() <= 200
         && id.matches('^[a-zA-Z0-9_\\-]+(?:/[a-zA-Z0-9_\\-]+)*$');
     }
@@ -107,23 +107,33 @@ service cloud.firestore {
     function isValidScreenshotUrlList(value) {
       return value is list
         && value.size() <= 6
-        && (value.size() < 1 || isValidHttpsUrl(value[0]))
-        && (value.size() < 2 || isValidHttpsUrl(value[1]))
-        && (value.size() < 3 || isValidHttpsUrl(value[2]))
-        && (value.size() < 4 || isValidHttpsUrl(value[3]))
-        && (value.size() < 5 || isValidHttpsUrl(value[4]))
-        && (value.size() < 6 || isValidHttpsUrl(value[5]));
+        && (
+          value.size() == 0
+          || (
+            isValidHttpsUrl(value[0])
+            && (value.size() < 2 || isValidHttpsUrl(value[1]))
+            && (value.size() < 3 || isValidHttpsUrl(value[2]))
+            && (value.size() < 4 || isValidHttpsUrl(value[3]))
+            && (value.size() < 5 || isValidHttpsUrl(value[4]))
+            && (value.size() < 6 || isValidHttpsUrl(value[5]))
+          )
+        );
     }
 
     function isValidScreenshotPublicIdList(value) {
       return value is list
         && value.size() <= 6
-        && (value.size() < 1 || isValidCloudinaryPublicId(value[0]))
-        && (value.size() < 2 || isValidCloudinaryPublicId(value[1]))
-        && (value.size() < 3 || isValidCloudinaryPublicId(value[2]))
-        && (value.size() < 4 || isValidCloudinaryPublicId(value[3]))
-        && (value.size() < 5 || isValidCloudinaryPublicId(value[4]))
-        && (value.size() < 6 || isValidCloudinaryPublicId(value[5]));
+        && (
+          value.size() == 0
+          || (
+            isValidCloudinaryPublicId(value[0])
+            && (value.size() < 2 || isValidCloudinaryPublicId(value[1]))
+            && (value.size() < 3 || isValidCloudinaryPublicId(value[2]))
+            && (value.size() < 4 || isValidCloudinaryPublicId(value[3]))
+            && (value.size() < 5 || isValidCloudinaryPublicId(value[4]))
+            && (value.size() < 6 || isValidCloudinaryPublicId(value[5]))
+          )
+        );
     }
 
     function userDocExists(userId) {
@@ -133,7 +143,7 @@ service cloud.firestore {
     // -------------------------------------------------------------------------
     // Pillar 2: Entity Validation Blueprints (no existing()/diff() inside)
     // -------------------------------------------------------------------------
-    function isValidGame(data, gameId) {
+    function hasGameKeys(data) {
       return data.keys().hasAll([
           'id', 'slug', 'title', 'shortDescription', 'description',
           'categories', 'tags', 'status', 'featured', 'staffPick',
@@ -148,7 +158,11 @@ service cloud.firestore {
           'accentGradient', 'version', 'activeBuildId', 'buildSizeBytes',
           'buildFileCount', 'publishedAt', 'publishOperationId',
           'publishFencingToken', 'createdAt', 'updatedAt'
-        ])
+        ]);
+    }
+
+    function isValidGameCore(data, gameId) {
+      return hasGameKeys(data)
         && isValidId(data.id)
         && data.id == gameId
         && isValidSlug(data.slug)
@@ -157,11 +171,11 @@ service cloud.firestore {
         && data.description is string && data.description.size() >= 1 && data.description.size() <= 2000
         && isBoundedStringList(data.categories, 5)
         && isBoundedStringList(data.tags, 12)
-        && isOptionalHttpsUrl(data, 'coverUrl')
-        && isOptionalCloudinaryPublicId(data, 'coverPublicId')
-        && (!('screenshots' in data) || isValidScreenshotUrlList(data.screenshots))
-        && (!('screenshotPublicIds' in data) || isValidScreenshotPublicIdList(data.screenshotPublicIds))
-        && isOptionalHttpsUrl(data, 'launchUrl')
+        && (data.get('coverUrl', null) == null || isValidHttpsUrl(data.coverUrl))
+        && (data.get('coverPublicId', null) == null || isValidCloudinaryPublicId(data.coverPublicId))
+        && isValidScreenshotUrlList(data.get('screenshots', []))
+        && isValidScreenshotPublicIdList(data.get('screenshotPublicIds', []))
+        && (data.get('launchUrl', null) == null || isValidHttpsUrl(data.launchUrl))
         && data.status in ['published', 'awaiting_url', 'draft', 'unpublished', 'archived']
         && data.featured is bool
         && data.staffPick is bool
@@ -169,49 +183,36 @@ service cloud.firestore {
         && data.supportsMobile is bool
         && data.supportsDesktop is bool
         && data.accentGradient is string && data.accentGradient.size() >= 1 && data.accentGradient.size() <= 120
-        && isOptionalBoundedString(data, 'version', 1, 40)
-        && (!('activeBuildId' in data) || data.activeBuildId == null || isValidId(data.activeBuildId))
-        && (!('buildSizeBytes' in data) || data.buildSizeBytes == null || (data.buildSizeBytes is int && data.buildSizeBytes >= 0 && data.buildSizeBytes <= 524288000))
-        && (!('buildFileCount' in data) || data.buildFileCount == null || (data.buildFileCount is int && data.buildFileCount >= 0 && data.buildFileCount <= 2000))
-        && (!('publishedAt' in data) || data.publishedAt == null || data.publishedAt is timestamp)
-        && (!('publishOperationId' in data) || data.publishOperationId == null || (data.publishOperationId is string && data.publishOperationId.size() >= 8 && data.publishOperationId.size() <= 128 && data.publishOperationId.matches('^[a-zA-Z0-9._-]+$')))
-        && (!('publishFencingToken' in data) || data.publishFencingToken == null || (data.publishFencingToken is int && data.publishFencingToken >= 1 && data.publishFencingToken <= 1000000000))
+        && (data.get('version', null) == null || (data.version is string && data.version.size() >= 1 && data.version.size() <= 40))
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
     }
 
+    function isValidGamePubFields(data) {
+      return (data.get('activeBuildId', null) == null || isValidId(data.activeBuildId))
+        && (data.get('launchUrl', null) == null || isValidHttpsUrl(data.launchUrl))
+        && (data.get('buildSizeBytes', null) == null || (data.buildSizeBytes is int && data.buildSizeBytes >= 0 && data.buildSizeBytes <= 524288000))
+        && (data.get('buildFileCount', null) == null || (data.buildFileCount is int && data.buildFileCount >= 0 && data.buildFileCount <= 2000))
+        && (data.get('publishedAt', null) == null || data.publishedAt is timestamp)
+        && (data.get('publishOperationId', null) == null || (data.publishOperationId is string && data.publishOperationId.size() >= 8 && data.publishOperationId.size() <= 128 && data.publishOperationId.matches('^[a-zA-Z0-9._-]+$')))
+        && (data.get('publishFencingToken', null) == null || (data.publishFencingToken is int && data.publishFencingToken >= 1 && data.publishFencingToken <= 1000000000));
+    }
+
     function hasNoPublicationMetadata(data) {
-      return (!('activeBuildId' in data) || data.activeBuildId == null)
-        && (!('buildSizeBytes' in data) || data.buildSizeBytes == null)
-        && (!('buildFileCount' in data) || data.buildFileCount == null)
-        && (!('publishedAt' in data) || data.publishedAt == null)
-        && (!('publishOperationId' in data) || data.publishOperationId == null)
-        && (!('publishFencingToken' in data) || data.publishFencingToken == null);
+      return data.get('activeBuildId', null) == null
+        && data.get('buildSizeBytes', null) == null
+        && data.get('buildFileCount', null) == null
+        && data.get('publishedAt', null) == null
+        && data.get('publishOperationId', null) == null
+        && data.get('publishFencingToken', null) == null;
     }
 
     function hasNoActiveBuildFields(data) {
-      return (!('activeBuildId' in data) || data.activeBuildId == null)
-        && (!('launchUrl' in data) || data.launchUrl == null)
-        && (!('buildSizeBytes' in data) || data.buildSizeBytes == null)
-        && (!('buildFileCount' in data) || data.buildFileCount == null)
-        && (!('publishedAt' in data) || data.publishedAt == null);
-    }
-
-    function hasCoherentPublicationState(data) {
-      return (data.status != 'unpublished' || hasNoActiveBuildFields(data))
-        && (
-          data.status != 'published'
-          || !('activeBuildId' in data)
-          || data.activeBuildId == null
-          || (
-            'launchUrl' in data && data.launchUrl is string && data.launchUrl.size() >= 8
-            && 'buildSizeBytes' in data && data.buildSizeBytes is int
-            && 'buildFileCount' in data && data.buildFileCount is int
-            && 'publishedAt' in data && data.publishedAt is timestamp
-            && 'publishOperationId' in data && data.publishOperationId is string
-            && 'publishFencingToken' in data && data.publishFencingToken is int
-          )
-        );
+      return data.get('activeBuildId', null) == null
+        && data.get('launchUrl', null) == null
+        && data.get('buildSizeBytes', null) == null
+        && data.get('buildFileCount', null) == null
+        && data.get('publishedAt', null) == null;
     }
 
     // Strict forward monotonicity with bounded step (max +10) to preserve D1
@@ -219,17 +220,15 @@ service cloud.firestore {
     // attempt aborts before committing) while rejecting token removal, nulling,
     // reuse, lowering, and arbitrary large jumps (e.g., jumping to 1000000000).
     function hasValidFencingTransition(prev, next) {
-      return ('publishFencingToken' in next)
-        && next.publishFencingToken is int
+      return next.get('publishFencingToken', null) is int
         && (
           (
-            (!('publishFencingToken' in prev) || prev.publishFencingToken == null)
+            prev.get('publishFencingToken', null) == null
             && next.publishFencingToken >= 1
             && next.publishFencingToken <= 10
           )
           || (
-            ('publishFencingToken' in prev)
-            && prev.publishFencingToken is int
+            prev.get('publishFencingToken', null) is int
             && next.publishFencingToken > prev.publishFencingToken
             && next.publishFencingToken <= prev.publishFencingToken + 10
           )
@@ -238,25 +237,79 @@ service cloud.firestore {
 
     function isValidPublicationCommit(prev, next) {
       return hasValidFencingTransition(prev, next)
-        && 'publishOperationId' in next
-        && next.publishOperationId is string
-        && (
-          !('publishOperationId' in prev)
-          || prev.publishOperationId == null
-          || next.publishOperationId != prev.publishOperationId
-        )
-        && hasCoherentPublicationState(next)
+        && next.get('publishOperationId', null) is string
+        && next.publishOperationId != prev.get('publishOperationId', null)
         && (
           (
             next.status == 'published'
-            && 'activeBuildId' in next
-            && next.activeBuildId is string
-            && 'publishedAt' in next
-            && next.publishedAt == request.time
+            && next.get('activeBuildId', null) != null
+            && next.get('launchUrl', null) != null
+            && next.get('buildSizeBytes', null) != null
+            && next.get('buildFileCount', null) != null
+            && next.get('publishedAt', null) == request.time
           )
           || (
             next.status == 'unpublished'
             && hasNoActiveBuildFields(next)
+          )
+        );
+    }
+
+    function isValidGameCreate(next, gameId) {
+      return isValidGameCore(next, gameId)
+        && hasNoPublicationMetadata(next)
+        && (next.status != 'unpublished' || next.get('launchUrl', null) == null)
+        && next.createdAt == request.time
+        && next.updatedAt == request.time;
+    }
+
+    function isValidGameUpdate(next, prev, affected, gameId) {
+      return next.id == gameId
+        && next.id == prev.id
+        && next.createdAt == prev.createdAt
+        && next.updatedAt == request.time
+        && (
+          // Branch A: Ordinary metadata-only update (all games, legacy and fenced).
+          // Cannot alter status, launchUrl, or any publication metadata field.
+          (
+            affected.hasOnly([
+              'slug', 'title', 'shortDescription', 'description',
+              'categories', 'tags', 'coverUrl', 'coverPublicId', 'screenshots',
+              'screenshotPublicIds', 'featured', 'staffPick', 'isNew',
+              'supportsMobile', 'supportsDesktop', 'accentGradient', 'version',
+              'updatedAt'
+            ])
+            && isValidGameCore(next, gameId)
+          )
+          // Branch B: Atomic publication commit (publish / unpublish only).
+          // Cannot mix ordinary catalog metadata edits into publication transitions.
+          // Validates exact key allowlist and all publication/URL fields without
+          // re-evaluating unchanged catalog fields (e.g. 6-element screenshot arrays).
+          || (
+            affected.hasOnly([
+              'status', 'activeBuildId', 'launchUrl', 'buildSizeBytes',
+              'buildFileCount', 'publishedAt', 'publishOperationId',
+              'publishFencingToken', 'updatedAt'
+            ])
+            && hasGameKeys(next)
+            && isValidGamePubFields(next)
+            && isValidPublicationCommit(prev, next)
+          )
+          // Branch C: Legacy unfenced games only (no Worker publication metadata).
+          // Allows manual status/external launchUrl edits without touching any
+          // publication metadata field; fenced games must use Branch B.
+          || (
+            affected.hasOnly([
+              'slug', 'title', 'shortDescription', 'description',
+              'categories', 'tags', 'coverUrl', 'coverPublicId', 'screenshots',
+              'screenshotPublicIds', 'launchUrl', 'status', 'featured',
+              'staffPick', 'isNew', 'supportsMobile', 'supportsDesktop',
+              'accentGradient', 'version', 'updatedAt'
+            ])
+            && hasNoPublicationMetadata(prev)
+            && hasNoPublicationMetadata(next)
+            && isValidGameCore(next, gameId)
+            && (next.status != 'unpublished' || next.get('launchUrl', null) == null)
           )
         );
     }
@@ -603,52 +656,14 @@ service cloud.firestore {
       allow list: if resource.data.status == 'published' || isAdmin();
       allow create: if isAdmin()
         && isValidId(gameId)
-        && isValidGame(incoming(), gameId)
-        && hasNoPublicationMetadata(incoming())
-        && hasCoherentPublicationState(incoming())
-        && incoming().createdAt == request.time
-        && incoming().updatedAt == request.time;
+        && isValidGameCreate(request.resource.data, gameId);
       allow update: if isAdmin()
         && isValidId(gameId)
-        && isValidGame(incoming(), gameId)
-        && incoming().id == existing().id
-        && incoming().createdAt == existing().createdAt
-        && incoming().updatedAt == request.time
-        && (
-          // Branch A: Ordinary metadata-only update (all games, legacy and fenced).
-          // Cannot alter status, launchUrl, or any publication metadata field.
-          incoming().diff(existing()).affectedKeys().hasOnly([
-            'slug', 'title', 'shortDescription', 'description',
-            'categories', 'tags', 'coverUrl', 'coverPublicId', 'screenshots',
-            'screenshotPublicIds', 'featured', 'staffPick', 'isNew',
-            'supportsMobile', 'supportsDesktop', 'accentGradient', 'version',
-            'updatedAt'
-          ])
-          // Branch B: Atomic publication commit (publish / unpublish only).
-          // Cannot mix ordinary catalog metadata edits into publication transitions.
-          || (
-            incoming().diff(existing()).affectedKeys().hasOnly([
-              'status', 'activeBuildId', 'launchUrl', 'buildSizeBytes',
-              'buildFileCount', 'publishedAt', 'publishOperationId',
-              'publishFencingToken', 'updatedAt'
-            ])
-            && isValidPublicationCommit(existing(), incoming())
-          )
-          // Branch C: Legacy unfenced games only (no Worker publication metadata).
-          // Allows manual status/external launchUrl edits without touching any
-          // publication metadata field; fenced games must use Branch B.
-          || (
-            hasNoPublicationMetadata(existing())
-            && hasNoPublicationMetadata(incoming())
-            && hasCoherentPublicationState(incoming())
-            && incoming().diff(existing()).affectedKeys().hasOnly([
-              'slug', 'title', 'shortDescription', 'description',
-              'categories', 'tags', 'coverUrl', 'coverPublicId', 'screenshots',
-              'screenshotPublicIds', 'launchUrl', 'status', 'featured',
-              'staffPick', 'isNew', 'supportsMobile', 'supportsDesktop',
-              'accentGradient', 'version', 'updatedAt'
-            ])
-          )
+        && isValidGameUpdate(
+          request.resource.data,
+          resource.data,
+          request.resource.data.diff(resource.data).affectedKeys(),
+          gameId
         );
       allow delete: if isAdmin() && isValidId(gameId);
 
