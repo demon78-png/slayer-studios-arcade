@@ -37,9 +37,13 @@ export function GameCard({ game, isFavorite, viewMode, onToggleFavorite }: GameC
 
   return (
     <article
-      className={`glass-panel group relative overflow-hidden rounded-[20px] transition duration-300 hover:-translate-y-1.5 hover:border-[var(--accent)]/70 hover:shadow-[var(--shadow-lg)] ${
-        isFavorite ? 'border-[var(--gold)]/60' : ''
-      } ${isList ? 'flex flex-col sm:flex-row' : 'flex flex-col'}`}
+      className={`glass-panel game-card-glow group relative overflow-hidden rounded-[20px] will-change-transform ${
+        isFavorite ? 'game-card-glow--favorite' : ''
+      } ${
+        isList
+          ? 'flex flex-col hover:-translate-y-0.5 hover:scale-[1.01] sm:flex-row'
+          : 'flex flex-col hover:-translate-y-1.5 hover:scale-[1.03]'
+      }`}
     >
       {/* Artwork / Fallback Container (3:2 Okay Arcade ratio in grid modes) */}
       <div
@@ -54,11 +58,11 @@ export function GameCard({ game, isFavorite, viewMode, onToggleFavorite }: GameC
             alt={`${game.title} cover artwork`}
             loading="lazy"
             onError={() => setImageError(true)}
-            className="h-full w-full object-cover transition duration-500 group-hover:scale-105"
+            className="h-full w-full object-cover transition-transform duration-500 ease-[cubic-bezier(0.22,1,0.36,1)] group-hover:scale-105"
           />
         ) : (
           <div className="flex h-full w-full flex-col items-center justify-center p-4 text-center text-white">
-            <div className="flex h-14 w-14 items-center justify-center rounded-2xl bg-black/25 backdrop-blur-sm transition duration-300 group-hover:scale-110">
+            <div className="flex h-14 w-14 items-center justify-center rounded-2xl bg-black/25 backdrop-blur-sm transition-transform duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] group-hover:scale-110">
               <Gamepad2 className="h-7 w-7" aria-hidden="true" />
             </div>
             <span className="mt-2.5 text-xs font-semibold tracking-wider text-white/90 uppercase">

@@ -303,4 +303,62 @@ describe('Firebase blueprint, rules, and Zod validation sync', () => {
     expect(rulesSource).not.toContain('function isBoundedHttpsUrlList(');
     expect(rulesSource).not.toContain('function isBoundedPublicIdList(');
   });
+
+  it('synchronizes unpublished status and optional publish metadata while blocking storagePrefix and entryPoint', () => {
+    expect(blueprint.entities.Game.properties.status.enum).toContain('unpublished');
+    expect(rulesSource).toContain("['published', 'awaiting_url', 'draft', 'unpublished', 'archived']");
+
+    // Private storage internals must stay out of public Firestore schema and rules.
+    expect('storagePrefix' in blueprint.entities.Game.properties).toBe(false);
+    expect('entryPoint' in blueprint.entities.Game.properties).toBe(false);
+    expect(rulesSource).not.toContain("'storagePrefix'");
+    expect(rulesSource).not.toContain("'entryPoint'");
+
+    const baseGame = {
+      id: 'phase-2b-game',
+      slug: 'phase-2b-game',
+      title: 'Phase 2B Test Game',
+      shortDescription: 'Legacy compatible game record.',
+      description: 'Verifies optional publish metadata and unpublished status.',
+      categories: ['Arcade'],
+      tags: ['test'],
+      coverUrl: null,
+      launchUrl: null,
+      status: 'unpublished' as const,
+      featured: false,
+      staffPick: false,
+      isNew: false,
+      supportsMobile: true,
+      supportsDesktop: true,
+      accentGradient: 'from-violet-500 to-cyan-500',
+    };
+
+    expect(gameSchema.safeParse(baseGame).success).toBe(true);
+    expect(
+      gameSchema.safeParse({
+        ...baseGame,
+        status: 'published',
+        activeBuildId: 'bld_abc123',
+        buildSizeBytes: 2048,
+        buildFileCount: 3,
+        publishOperationId: 'idem-publish-0001',
+        publishFencingToken: 1,
+      }).success,
+    ).toBe(true);
+    expect(gameSchema.safeParse({ ...baseGame, storagePrefix: 'games/x/y/' }).success).toBe(false);
+    expect(gameSchema.safeParse({ ...baseGame, entryPoint: 'index.html' }).success).toBe(false);
+    expect(gameSchema.safeParse({ ...baseGame, publishOperationId: 'bad@example.test' }).success).toBe(false);
+
+    for (const field of [
+      'activeBuildId',
+      'buildSizeBytes',
+      'buildFileCount',
+      'publishedAt',
+      'publishOperationId',
+      'publishFencingToken',
+    ]) {
+      expect(field in blueprint.entities.Game.properties).toBe(true);
+      expect(rulesSource).toContain(`'${field}'`);
+    }
+  });
 });

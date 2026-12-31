@@ -145,7 +145,9 @@ service cloud.firestore {
           'categories', 'tags', 'coverUrl', 'coverPublicId', 'screenshots',
           'screenshotPublicIds', 'launchUrl', 'status', 'featured',
           'staffPick', 'isNew', 'supportsMobile', 'supportsDesktop',
-          'accentGradient', 'version', 'createdAt', 'updatedAt'
+          'accentGradient', 'version', 'activeBuildId', 'buildSizeBytes',
+          'buildFileCount', 'publishedAt', 'publishOperationId',
+          'publishFencingToken', 'createdAt', 'updatedAt'
         ])
         && isValidId(data.id)
         && data.id == gameId
@@ -160,7 +162,7 @@ service cloud.firestore {
         && (!('screenshots' in data) || isValidScreenshotUrlList(data.screenshots))
         && (!('screenshotPublicIds' in data) || isValidScreenshotPublicIdList(data.screenshotPublicIds))
         && isOptionalHttpsUrl(data, 'launchUrl')
-        && data.status in ['published', 'awaiting_url', 'draft', 'archived']
+        && data.status in ['published', 'awaiting_url', 'draft', 'unpublished', 'archived']
         && data.featured is bool
         && data.staffPick is bool
         && data.isNew is bool
@@ -168,8 +170,95 @@ service cloud.firestore {
         && data.supportsDesktop is bool
         && data.accentGradient is string && data.accentGradient.size() >= 1 && data.accentGradient.size() <= 120
         && isOptionalBoundedString(data, 'version', 1, 40)
+        && (!('activeBuildId' in data) || data.activeBuildId == null || isValidId(data.activeBuildId))
+        && (!('buildSizeBytes' in data) || data.buildSizeBytes == null || (data.buildSizeBytes is int && data.buildSizeBytes >= 0 && data.buildSizeBytes <= 524288000))
+        && (!('buildFileCount' in data) || data.buildFileCount == null || (data.buildFileCount is int && data.buildFileCount >= 0 && data.buildFileCount <= 2000))
+        && (!('publishedAt' in data) || data.publishedAt == null || data.publishedAt is timestamp)
+        && (!('publishOperationId' in data) || data.publishOperationId == null || (data.publishOperationId is string && data.publishOperationId.size() >= 8 && data.publishOperationId.size() <= 128 && data.publishOperationId.matches('^[a-zA-Z0-9._-]+$')))
+        && (!('publishFencingToken' in data) || data.publishFencingToken == null || (data.publishFencingToken is int && data.publishFencingToken >= 1 && data.publishFencingToken <= 1000000000))
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
+    }
+
+    function hasNoPublicationMetadata(data) {
+      return (!('activeBuildId' in data) || data.activeBuildId == null)
+        && (!('buildSizeBytes' in data) || data.buildSizeBytes == null)
+        && (!('buildFileCount' in data) || data.buildFileCount == null)
+        && (!('publishedAt' in data) || data.publishedAt == null)
+        && (!('publishOperationId' in data) || data.publishOperationId == null)
+        && (!('publishFencingToken' in data) || data.publishFencingToken == null);
+    }
+
+    function hasNoActiveBuildFields(data) {
+      return (!('activeBuildId' in data) || data.activeBuildId == null)
+        && (!('launchUrl' in data) || data.launchUrl == null)
+        && (!('buildSizeBytes' in data) || data.buildSizeBytes == null)
+        && (!('buildFileCount' in data) || data.buildFileCount == null)
+        && (!('publishedAt' in data) || data.publishedAt == null);
+    }
+
+    function hasCoherentPublicationState(data) {
+      return (data.status != 'unpublished' || hasNoActiveBuildFields(data))
+        && (
+          data.status != 'published'
+          || !('activeBuildId' in data)
+          || data.activeBuildId == null
+          || (
+            'launchUrl' in data && data.launchUrl is string && data.launchUrl.size() >= 8
+            && 'buildSizeBytes' in data && data.buildSizeBytes is int
+            && 'buildFileCount' in data && data.buildFileCount is int
+            && 'publishedAt' in data && data.publishedAt is timestamp
+            && 'publishOperationId' in data && data.publishOperationId is string
+            && 'publishFencingToken' in data && data.publishFencingToken is int
+          )
+        );
+    }
+
+    // Strict forward monotonicity with bounded step (max +10) to preserve D1
+    // abort-skip semantics (D1 increments last_fencing_token even when a locked
+    // attempt aborts before committing) while rejecting token removal, nulling,
+    // reuse, lowering, and arbitrary large jumps (e.g., jumping to 1000000000).
+    function hasValidFencingTransition(prev, next) {
+      return ('publishFencingToken' in next)
+        && next.publishFencingToken is int
+        && (
+          (
+            (!('publishFencingToken' in prev) || prev.publishFencingToken == null)
+            && next.publishFencingToken >= 1
+            && next.publishFencingToken <= 10
+          )
+          || (
+            ('publishFencingToken' in prev)
+            && prev.publishFencingToken is int
+            && next.publishFencingToken > prev.publishFencingToken
+            && next.publishFencingToken <= prev.publishFencingToken + 10
+          )
+        );
+    }
+
+    function isValidPublicationCommit(prev, next) {
+      return hasValidFencingTransition(prev, next)
+        && 'publishOperationId' in next
+        && next.publishOperationId is string
+        && (
+          !('publishOperationId' in prev)
+          || prev.publishOperationId == null
+          || next.publishOperationId != prev.publishOperationId
+        )
+        && hasCoherentPublicationState(next)
+        && (
+          (
+            next.status == 'published'
+            && 'activeBuildId' in next
+            && next.activeBuildId is string
+            && 'publishedAt' in next
+            && next.publishedAt == request.time
+          )
+          || (
+            next.status == 'unpublished'
+            && hasNoActiveBuildFields(next)
+          )
+        );
     }
 
     function isValidCategory(data, categoryId) {
@@ -498,6 +587,16 @@ service cloud.firestore {
     // Collection Security Rules (Every blueprint path explicitly matched)
     // -------------------------------------------------------------------------
 
+    // OPTION A LIMITATION (local pilot architecture only):
+    // Because games-worker currently commits publication updates using the
+    // verified caller's Firebase Bearer ID token, Firestore cannot distinguish
+    // a Worker-orchestrated commit from a direct write by that same authorized
+    // admin. Direct publication-field writes by authorized admins CANNOT be
+    // completely prevented under Option A. The monotonic fencing and coherence
+    // rules below reject lowering, reuse, removal, nulling, incoherent states,
+    // client-supplied publishedAt values, and large jumps, but they do NOT
+    // solve the Option A bypass limitation. Full enforcement requires Option B
+    // (dedicated server-side credentials) in a later approved phase.
     match /games/{gameId} {
       allow get: if isValidId(gameId)
         && ((resource != null && resource.data.status == 'published') || isAdmin());
@@ -505,6 +604,8 @@ service cloud.firestore {
       allow create: if isAdmin()
         && isValidId(gameId)
         && isValidGame(incoming(), gameId)
+        && hasNoPublicationMetadata(incoming())
+        && hasCoherentPublicationState(incoming())
         && incoming().createdAt == request.time
         && incoming().updatedAt == request.time;
       allow update: if isAdmin()
@@ -513,13 +614,42 @@ service cloud.firestore {
         && incoming().id == existing().id
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time
-        && incoming().diff(existing()).affectedKeys().hasOnly([
-          'slug', 'title', 'shortDescription', 'description',
-          'categories', 'tags', 'coverUrl', 'coverPublicId', 'screenshots',
-          'screenshotPublicIds', 'launchUrl', 'status', 'featured',
-          'staffPick', 'isNew', 'supportsMobile', 'supportsDesktop',
-          'accentGradient', 'version', 'updatedAt'
-        ]);
+        && (
+          // Branch A: Ordinary metadata-only update (all games, legacy and fenced).
+          // Cannot alter status, launchUrl, or any publication metadata field.
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'slug', 'title', 'shortDescription', 'description',
+            'categories', 'tags', 'coverUrl', 'coverPublicId', 'screenshots',
+            'screenshotPublicIds', 'featured', 'staffPick', 'isNew',
+            'supportsMobile', 'supportsDesktop', 'accentGradient', 'version',
+            'updatedAt'
+          ])
+          // Branch B: Atomic publication commit (publish / unpublish only).
+          // Cannot mix ordinary catalog metadata edits into publication transitions.
+          || (
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'status', 'activeBuildId', 'launchUrl', 'buildSizeBytes',
+              'buildFileCount', 'publishedAt', 'publishOperationId',
+              'publishFencingToken', 'updatedAt'
+            ])
+            && isValidPublicationCommit(existing(), incoming())
+          )
+          // Branch C: Legacy unfenced games only (no Worker publication metadata).
+          // Allows manual status/external launchUrl edits without touching any
+          // publication metadata field; fenced games must use Branch B.
+          || (
+            hasNoPublicationMetadata(existing())
+            && hasNoPublicationMetadata(incoming())
+            && hasCoherentPublicationState(incoming())
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'slug', 'title', 'shortDescription', 'description',
+              'categories', 'tags', 'coverUrl', 'coverPublicId', 'screenshots',
+              'screenshotPublicIds', 'launchUrl', 'status', 'featured',
+              'staffPick', 'isNew', 'supportsMobile', 'supportsDesktop',
+              'accentGradient', 'version', 'updatedAt'
+            ])
+          )
+        );
       allow delete: if isAdmin() && isValidId(gameId);
 
       // Subcollection: one review per verified user per game (doc ID == userId)

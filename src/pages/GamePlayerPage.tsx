@@ -20,6 +20,7 @@ import { useAuth } from '../app/providers/AuthProvider';
 import { useToast } from '../app/providers/ToastProvider';
 import { getGameBySlug, getStatusLabel, SLAYER_CATALOG } from '../data/catalog';
 import { useFavorites } from '../hooks/useFavorites';
+import { createAccountOperationGuard } from '../lib/auth/accountOperationGuard';
 import { submitModerationReport } from '../services/community/communityService';
 import { validateInboundGameMessage } from '../services/games/gameBridge';
 import { buildGameIframeSandbox, validateGameLaunchUrl } from '../services/games/launchValidator';
@@ -43,10 +44,45 @@ export function GamePlayerPage() {
   const [loadTimedOut, setLoadTimedOut] = useState(false);
   const [bridgeStatus, setBridgeStatus] = useState<'idle' | 'ready' | 'error'>('idle');
   const [showInfo, setShowInfo] = useState(false);
+  const uid = user?.uid ?? null;
+  const reportScopeKey = `${slug}:${uid ?? 'anonymous'}`;
+
+  const [reportScope, setReportScope] = useState(reportScopeKey);
   const [showReportModal, setShowReportModal] = useState(false);
   const [reportReason, setReportReason] = useState<ReportReason>('broken_build');
   const [reportText, setReportText] = useState('');
   const [submittingReport, setSubmittingReport] = useState(false);
+
+  const reportGuardRef = useRef<ReturnType<typeof createAccountOperationGuard> | null>(null);
+  if (!reportGuardRef.current) {
+    reportGuardRef.current = createAccountOperationGuard(reportScopeKey);
+  }
+
+  useEffect(() => {
+    const guard = reportGuardRef.current!;
+    guard.activate();
+    return () => {
+      guard.dispose();
+    };
+  }, []);
+
+  useEffect(() => {
+    const guard = reportGuardRef.current!;
+    guard.activate();
+    if (guard.setScope(reportScopeKey) || reportScope !== reportScopeKey) {
+      setReportScope(reportScopeKey);
+      setShowReportModal(false);
+      setReportReason('broken_build');
+      setReportText('');
+      setSubmittingReport(false);
+    }
+  }, [reportScope, reportScopeKey]);
+
+  const isReportScopeSynced = reportScope === reportScopeKey;
+  const visibleShowReportModal = isReportScopeSynced && showReportModal;
+  const visibleReportReason: ReportReason = isReportScopeSynced ? reportReason : 'broken_build';
+  const visibleReportText = isReportScopeSynced ? reportText : '';
+  const visibleSubmittingReport = isReportScopeSynced ? submittingReport : false;
 
   const game = getGameBySlug(slug, SLAYER_CATALOG);
   const launchCheck = game
@@ -108,7 +144,7 @@ export function GamePlayerPage() {
   }, [canEmbed, game, launchCheck.origin, showToast]);
 
   useEffect(() => {
-    if (!showReportModal) {
+    if (!visibleShowReportModal) {
       return undefined;
     }
     const onKey = (event: KeyboardEvent) => {
@@ -118,7 +154,7 @@ export function GamePlayerPage() {
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [showReportModal]);
+  }, [visibleShowReportModal]);
 
   const handleToggleFullscreen = async () => {
     try {
@@ -138,22 +174,29 @@ export function GamePlayerPage() {
 
   const handleSubmitReport = async (event: React.FormEvent) => {
     event.preventDefault();
-    if (!game || !reportText.trim()) {
+    if (!game || !isReportScopeSynced || !visibleReportText.trim()) {
       return;
     }
-    if (!user) {
+    if (!uid) {
       showToast('Please sign in to submit an issue report.', 'info', 'Sign In Required');
       return;
     }
+    const guard = reportGuardRef.current!;
+    const opToken = guard.capture();
+    const submittedReason = visibleReportReason;
+    const submittedText = visibleReportText.trim();
     setSubmittingReport(true);
     try {
       await submitModerationReport({
-        reporterId: user.uid,
+        reporterId: uid,
         targetType: 'game',
         targetId: game.id,
-        reason: reportReason,
-        details: reportText.trim(),
+        reason: submittedReason,
+        details: submittedText,
       });
+      if (!guard.isCurrent(opToken)) {
+        return;
+      }
       setReportText('');
       setReportReason('broken_build');
       setShowReportModal(false);
@@ -163,9 +206,14 @@ export function GamePlayerPage() {
         'Report Submitted',
       );
     } catch {
+      if (!guard.isCurrent(opToken)) {
+        return;
+      }
       showToast('Could not submit your report right now. Please try again.', 'error');
     } finally {
-      setSubmittingReport(false);
+      if (guard.isCurrent(opToken)) {
+        setSubmittingReport(false);
+      }
     }
   };
 
@@ -426,7 +474,7 @@ export function GamePlayerPage() {
       </div>
 
       {/* Report Issue Modal */}
-      {showReportModal && (
+      {visibleShowReportModal && (
         <div
           role="dialog"
           aria-modal="true"
@@ -464,7 +512,7 @@ export function GamePlayerPage() {
                 </label>
                 <select
                   id="report-reason"
-                  value={reportReason}
+                  value={visibleReportReason}
                   onChange={(event) => setReportReason(event.target.value as ReportReason)}
                   className="mt-1 w-full rounded-xl border border-[var(--glass-border)] bg-[var(--surface-elevated)] px-3 py-2 text-sm text-[var(--text-main)] focus:border-[var(--accent)] focus:outline-none"
                 >
@@ -484,7 +532,7 @@ export function GamePlayerPage() {
                   rows={4}
                   required
                   maxLength={1000}
-                  value={reportText}
+                  value={visibleReportText}
                   onChange={(event) => setReportText(event.target.value)}
                   placeholder="Example: controls unresponsive on mobile landscape..."
                   className="w-full rounded-xl border border-[var(--glass-border)] bg-[var(--surface-elevated)] p-3 text-sm text-[var(--text-main)] placeholder:text-[var(--text-secondary)] focus:border-[var(--accent)] focus:outline-none"
@@ -500,10 +548,10 @@ export function GamePlayerPage() {
                 </button>
                 <button
                   type="submit"
-                  disabled={submittingReport || !user}
+                  disabled={visibleSubmittingReport || !uid}
                   className="btn-gradient inline-flex items-center gap-2 rounded-xl px-5 py-2 text-sm font-semibold disabled:opacity-60"
                 >
-                  {submittingReport && <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />}
+                  {visibleSubmittingReport && <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />}
                   Submit Report
                 </button>
               </div>

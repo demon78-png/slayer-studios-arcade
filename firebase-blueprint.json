@@ -2,7 +2,7 @@
   "entities": {
     "Game": {
       "title": "Game",
-      "description": "Official Slayer Studios game catalog metadata stored in Firestore.",
+      "description": "Official Slayer Studios game catalog metadata stored in Firestore. storagePrefix and entryPoint remain exclusively in private D1. publishedAt is server-assigned (REQUEST_TIME) on publish and cleared to null on unpublish. OPTION A LIMITATION: because the Worker pilot commits using the caller's Firebase Bearer token, direct publication-field writes by authorized admins cannot be completely prevented under Option A; fencing rules do not solve this limitation.",
       "type": "object",
       "properties": {
         "id": {
@@ -66,7 +66,7 @@
         },
         "status": {
           "type": "string",
-          "enum": ["published", "awaiting_url", "draft", "archived"]
+          "enum": ["published", "awaiting_url", "draft", "unpublished", "archived"]
         },
         "featured": {
           "type": "boolean"
@@ -92,6 +92,36 @@
           "type": "string",
           "minLength": 1,
           "maxLength": 40
+        },
+        "activeBuildId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Opaque active build identifier managed by the publication workflow."
+        },
+        "buildSizeBytes": {
+          "type": "integer",
+          "description": "Total extracted size of the active build in bytes (0 to 524288000)."
+        },
+        "buildFileCount": {
+          "type": "integer",
+          "description": "Total file count of the active build (0 to 2000)."
+        },
+        "publishedAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "publishOperationId": {
+          "type": "string",
+          "minLength": 8,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9._-]+$",
+          "description": "Opaque reconciliation operation identifier; must never contain secrets, emails, or sensitive data."
+        },
+        "publishFencingToken": {
+          "type": "integer",
+          "description": "Monotonic publication fencing token (1 to 1000000000)."
         },
         "createdAt": {
           "type": "string",
@@ -1260,7 +1290,7 @@
   "firestore": {
     "/games/{gameId}": {
       "schema": { "$ref": "#/entities/Game" },
-      "description": "Game catalog entries; public read only when published, admin write."
+      "description": "Game catalog entries; public read only when published, admin write. New docs start without publication metadata; ordinary metadata updates are separated from atomic publication transitions with bounded monotonic fencing. OPTION A LIMITATION: direct publication-field writes by authorized admins cannot be completely prevented under Option A; fencing rules do not solve this limitation."
     },
     "/games/{gameId}/reviews/{userId}": {
       "schema": { "$ref": "#/entities/GameReview" },

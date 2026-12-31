@@ -14,40 +14,50 @@ export interface FirestoreErrorInfo {
   operationType: OperationType;
   path: string | null;
   authInfo: {
-    userId?: string | null;
-    email?: string | null;
+    authenticated: boolean;
     emailVerified?: boolean | null;
     isAnonymous?: boolean | null;
+    // Development-only diagnostics (never populated in production builds, never includes emails or tokens).
+    userId?: string | null;
     tenantId?: string | null;
-    providerInfo?: {
-      providerId?: string | null;
-      email?: string | null;
-    }[];
+    providerIds?: string[];
   };
+}
+
+function isDevEnvironment(): boolean {
+  try {
+    return Boolean(import.meta.env?.DEV);
+  } catch {
+    return false;
+  }
 }
 
 export function buildFirestoreErrorInfo(
   error: unknown,
   operationType: OperationType,
   path: string | null,
+  options?: { isDev?: boolean; currentUser?: typeof auth.currentUser },
 ): FirestoreErrorInfo {
-  const user = auth.currentUser;
+  const user = options && 'currentUser' in options ? options.currentUser : auth.currentUser;
+  const includeDevDiagnostics = options?.isDev ?? isDevEnvironment();
+
+  const baseAuthInfo: FirestoreErrorInfo['authInfo'] = {
+    authenticated: Boolean(user),
+    emailVerified: user?.emailVerified ?? null,
+    isAnonymous: user?.isAnonymous ?? null,
+  };
+
+  if (includeDevDiagnostics && user) {
+    baseAuthInfo.userId = user.uid ?? null;
+    baseAuthInfo.tenantId = user.tenantId ?? null;
+    baseAuthInfo.providerIds = user.providerData?.map((provider) => provider.providerId) ?? [];
+  }
+
   return {
     error: error instanceof Error ? error.message : String(error),
     operationType,
     path,
-    authInfo: {
-      userId: user?.uid ?? null,
-      email: user?.email ?? null,
-      emailVerified: user?.emailVerified ?? null,
-      isAnonymous: user?.isAnonymous ?? null,
-      tenantId: user?.tenantId ?? null,
-      providerInfo:
-        user?.providerData?.map((provider) => ({
-          providerId: provider.providerId,
-          email: provider.email,
-        })) ?? [],
-    },
+    authInfo: baseAuthInfo,
   };
 }
 

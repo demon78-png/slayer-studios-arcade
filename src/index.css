@@ -155,6 +155,70 @@
   border: 1px solid var(--glass-border);
 }
 
+.game-card-glow {
+  transition:
+    transform 0.32s cubic-bezier(0.22, 1, 0.36, 1),
+    translate 0.32s cubic-bezier(0.22, 1, 0.36, 1),
+    scale 0.32s cubic-bezier(0.22, 1, 0.36, 1),
+    border-color 0.28s ease,
+    box-shadow 0.32s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.game-card-glow::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  z-index: 20;
+  border-radius: 19px;
+  padding: 1.5px;
+  background: linear-gradient(135deg, var(--primary), var(--accent), var(--pink));
+  -webkit-mask-image: linear-gradient(#000 0 0), linear-gradient(#000 0 0);
+  -webkit-mask-origin: content-box, border-box;
+  -webkit-mask-clip: content-box, border-box;
+  -webkit-mask-composite: xor;
+  mask-image: linear-gradient(#000 0 0), linear-gradient(#000 0 0);
+  mask-origin: content-box, border-box;
+  mask-clip: content-box, border-box;
+  mask-composite: exclude;
+  pointer-events: none;
+  opacity: 0;
+  transition: opacity 0.28s ease-out;
+}
+
+.game-card-glow:hover,
+.game-card-glow:focus-within {
+  z-index: 10;
+  border-color: rgba(0, 206, 201, 0.85);
+  box-shadow:
+    0 0 0 1px rgba(0, 206, 201, 0.45),
+    0 0 22px rgba(0, 206, 201, 0.32),
+    0 0 44px rgba(108, 92, 231, 0.28),
+    var(--shadow-lg);
+}
+
+.game-card-glow:hover::before,
+.game-card-glow:focus-within::before {
+  opacity: 1;
+}
+
+.game-card-glow--favorite {
+  border-color: rgba(251, 191, 36, 0.6);
+}
+
+.game-card-glow--favorite::before {
+  background: linear-gradient(135deg, var(--gold), var(--accent), var(--gold));
+}
+
+.game-card-glow--favorite:hover,
+.game-card-glow--favorite:focus-within {
+  border-color: rgba(251, 191, 36, 0.95);
+  box-shadow:
+    0 0 0 1px rgba(251, 191, 36, 0.5),
+    0 0 22px rgba(251, 191, 36, 0.32),
+    0 0 44px rgba(0, 206, 201, 0.22),
+    var(--shadow-lg);
+}
+
 .ambient-shape {
   position: absolute;
   border-radius: 9999px;

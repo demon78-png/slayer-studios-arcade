@@ -104,7 +104,8 @@ const STATUS_RANK: Record<GameRecord['status'], number> = {
   published: 0,
   awaiting_url: 1,
   draft: 2,
-  archived: 3,
+  unpublished: 3,
+  archived: 4,
 };
 
 export function filterAndSortGames(
@@ -231,6 +232,8 @@ export function getStatusLabel(status: GameRecord['status']): string {
       return 'Awaiting Build';
     case 'draft':
       return 'Draft';
+    case 'unpublished':
+      return 'Unpublished';
     case 'archived':
       return 'Archived';
   }

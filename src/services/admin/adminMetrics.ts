@@ -42,6 +42,7 @@ export function computeGameStatusBreakdown(
     published: 0,
     awaiting_url: 0,
     draft: 0,
+    unpublished: 0,
     archived: 0,
   };
   for (const game of games) {

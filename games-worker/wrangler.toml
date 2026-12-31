@@ -1,0 +1,87 @@
+name = "slayer-arcade-games-worker"
+main = "src/index.ts"
+compatibility_date = "2026-12-01"
+
+# Safe, non-production fail-closed top-level defaults (M12 Phase 2A.1 private-storage pilot):
+# - No secrets committed here (set per environment via `wrangler secret put --env <env>`).
+# - No active D1 database_id or R2 bucket provisioned yet (local code/tests only).
+# - No public R2 buckets, no custom domains, no promotion/cache-purge routes.
+# - GAME_UPLOADS_ENABLED defaults to "false" across every environment.
+# - Upload limits and quotas below are PROVISIONAL proposals until approved.
+[vars]
+FIREBASE_PROJECT_ID = "slayer-studio-arcade"
+ALLOWED_ORIGINS = "https://demon78-png.github.io"
+GAME_UPLOADS_ENABLED = "false"
+MAX_ZIP_BYTES = "52428800"
+MAX_EXTRACTED_BYTES = "104857600"
+MAX_FILE_BYTES = "15728640"
+MAX_FILE_COUNT = "500"
+MAX_COMPRESSION_RATIO = "100"
+LOCK_TTL_SECONDS = "300"
+UPLOAD_EXPIRY_SECONDS = "3600"
+PREVIEW_TOKEN_TTL_SECONDS = "900"
+MAX_DAILY_BUILDS = "5"
+MAX_DAILY_BYTES = "209715200"
+
+# ---------------------------------------------------------------------------
+# Staging environment (private R2 + dedicated D1, completely isolated from media-worker).
+# ---------------------------------------------------------------------------
+[env.staging]
+name = "slayer-arcade-games-worker-staging"
+
+[env.staging.vars]
+FIREBASE_PROJECT_ID = "slayer-studio-arcade"
+ALLOWED_ORIGINS = "https://demon78-png.github.io"
+GAME_UPLOADS_ENABLED = "false"
+MAX_ZIP_BYTES = "52428800"
+MAX_EXTRACTED_BYTES = "104857600"
+MAX_FILE_BYTES = "15728640"
+MAX_FILE_COUNT = "500"
+MAX_COMPRESSION_RATIO = "100"
+LOCK_TTL_SECONDS = "300"
+UPLOAD_EXPIRY_SECONDS = "3600"
+PREVIEW_TOKEN_TTL_SECONDS = "900"
+MAX_DAILY_BUILDS = "5"
+MAX_DAILY_BYTES = "209715200"
+
+# Uncomment only after explicit approval, billing review, and staging provisioning:
+# [[env.staging.r2_buckets]]
+# binding = "GAMES_BUCKET"
+# bucket_name = "slayer-arcade-games-staging-private"
+#
+# [[env.staging.d1_databases]]
+# binding = "GAMES_DB"
+# database_name = "slayer-arcade-games-db-staging"
+# database_id = "<replace-with-staging-games-d1-id>"
+
+# ---------------------------------------------------------------------------
+# Production environment (private R2 + dedicated D1, completely isolated from media-worker).
+# Keep GAME_UPLOADS_ENABLED = "false" until Phase 2B + emulator verification + explicit approval.
+# ---------------------------------------------------------------------------
+[env.production]
+name = "slayer-arcade-games-worker-prod"
+
+[env.production.vars]
+FIREBASE_PROJECT_ID = "slayer-studio-arcade"
+ALLOWED_ORIGINS = "https://demon78-png.github.io"
+GAME_UPLOADS_ENABLED = "false"
+MAX_ZIP_BYTES = "52428800"
+MAX_EXTRACTED_BYTES = "104857600"
+MAX_FILE_BYTES = "15728640"
+MAX_FILE_COUNT = "500"
+MAX_COMPRESSION_RATIO = "100"
+LOCK_TTL_SECONDS = "300"
+UPLOAD_EXPIRY_SECONDS = "3600"
+PREVIEW_TOKEN_TTL_SECONDS = "900"
+MAX_DAILY_BUILDS = "20"
+MAX_DAILY_BYTES = "1073741824"
+
+# Uncomment only after explicit approval, billing review, and production provisioning:
+# [[env.production.r2_buckets]]
+# binding = "GAMES_BUCKET"
+# bucket_name = "slayer-arcade-games-prod-private"
+#
+# [[env.production.d1_databases]]
+# binding = "GAMES_DB"
+# database_name = "slayer-arcade-games-db-prod"
+# database_id = "<replace-with-production-games-d1-id>"

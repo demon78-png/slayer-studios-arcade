@@ -1,4 +1,4 @@
-export type GameStatus = 'published' | 'awaiting_url' | 'draft' | 'archived';
+export type GameStatus = 'published' | 'awaiting_url' | 'draft' | 'unpublished' | 'archived';
 
 export type GameViewMode = 'grid' | 'large' | 'small' | 'list';
 

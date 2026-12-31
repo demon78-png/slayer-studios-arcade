@@ -7,6 +7,7 @@ export const ID_PATTERN = /^[a-zA-Z0-9_-]+$/;
 export const SLUG_PATTERN = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
 export const HTTPS_URL_PATTERN = /^https:\/\/[^\s<>"']+$/;
 export const CLOUDINARY_PUBLIC_ID_PATTERN = /^[a-zA-Z0-9_-]+(?:\/[a-zA-Z0-9_-]+)*$/;
+export const PUBLISH_OPERATION_ID_PATTERN = /^[a-zA-Z0-9._-]+$/;
 
 export const MAX_ID_LENGTH = 128;
 export const MAX_SLUG_LENGTH = 80;
@@ -23,6 +24,10 @@ export const MAX_TAGS = 12;
 export const MAX_SCREENSHOTS = 6;
 export const MAX_FEATURED_ACHIEVEMENTS = 6;
 export const MAX_SAVE_KEYS = 50;
+export const MIN_PUBLISH_OP_ID_LENGTH = 8;
+export const MAX_BUILD_SIZE_BYTES = 524_288_000;
+export const MAX_BUILD_FILE_COUNT = 2000;
+export const MAX_PUBLISH_FENCING_TOKEN = 1_000_000_000;
 
 export const idSchema = z
   .string()
@@ -146,7 +151,7 @@ export const gameSchema = z
     screenshots: z.array(httpsUrlSchema).max(MAX_SCREENSHOTS).optional(),
     screenshotPublicIds: z.array(cloudinaryPublicIdSchema).max(MAX_SCREENSHOTS).optional(),
     launchUrl: httpsUrlSchema.nullable().optional(),
-    status: z.enum(['published', 'awaiting_url', 'draft', 'archived']),
+    status: z.enum(['published', 'awaiting_url', 'draft', 'unpublished', 'archived']),
     featured: z.boolean(),
     staffPick: z.boolean(),
     isNew: z.boolean(),
@@ -154,6 +159,26 @@ export const gameSchema = z
     supportsDesktop: z.boolean(),
     accentGradient: z.string().min(1).max(120),
     version: z.string().min(1).max(40).nullable().optional(),
+    activeBuildId: idSchema.nullable().optional(),
+    buildSizeBytes: z.number().int().min(0).max(MAX_BUILD_SIZE_BYTES).nullable().optional(),
+    buildFileCount: z.number().int().min(0).max(MAX_BUILD_FILE_COUNT).nullable().optional(),
+    publishOperationId: z
+      .string()
+      .min(MIN_PUBLISH_OP_ID_LENGTH)
+      .max(MAX_ID_LENGTH)
+      .regex(
+        PUBLISH_OPERATION_ID_PATTERN,
+        'Publish operation ID must be an opaque key containing only letters, numbers, dots, underscores, and hyphens.',
+      )
+      .nullable()
+      .optional(),
+    publishFencingToken: z
+      .number()
+      .int()
+      .min(1)
+      .max(MAX_PUBLISH_FENCING_TOKEN)
+      .nullable()
+      .optional(),
   })
   .strict();
 

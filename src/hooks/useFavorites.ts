@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { useAuth } from '../app/providers/AuthProvider';
 import { useToast } from '../app/providers/ToastProvider';
 import {
@@ -7,49 +7,84 @@ import {
   importGuestFavoritesToAccount,
   removeUserFavorite,
 } from '../services/player/playerService';
+import {
+  createFavoritesController,
+  type FavoritesCloudState,
+} from './favoritesController';
 import { clearStoredGuestFavorites, useGuestFavorites } from './useGuestFavorites';
 
 /**
  * Unified favorites hook:
  * - Signed-in verified players sync with Firestore (/users/{uid}/favorites).
  * - Guests stay strictly in localStorage (never silently uploaded on sign-in).
+ * - Cloud favorite IDs are bound to the active UID and guarded against async races.
  */
 export function useFavorites() {
   const { user, authReady } = useAuth();
   const { showToast } = useToast();
   const guest = useGuestFavorites();
+  const showToastRef = useRef(showToast);
+  showToastRef.current = showToast;
 
   const isSyncedMode = Boolean(authReady && user && user.emailVerified);
   const uid = user?.uid ?? null;
 
-  const [cloudIds, setCloudIds] = useState<string[]>([]);
-  const [loadingCloud, setLoadingCloud] = useState(false);
+  const [cloudState, setCloudState] = useState<FavoritesCloudState>({
+    uid: null,
+    ids: [],
+    loading: false,
+  });
 
-  const reloadCloudFavorites = useCallback(async () => {
-    if (!isSyncedMode || !uid) {
-      setCloudIds([]);
-      return;
-    }
-    setLoadingCloud(true);
-    try {
-      const records = await fetchUserFavorites(uid);
-      setCloudIds(records.map((r) => r.gameId));
-    } catch {
-      showToast('Could not load synced favorites from your account.', 'error');
-    } finally {
-      setLoadingCloud(false);
-    }
-  }, [isSyncedMode, showToast, uid]);
+  const controllerRef = useRef<ReturnType<typeof createFavoritesController> | null>(null);
+  if (!controllerRef.current) {
+    controllerRef.current = createFavoritesController({
+      fetchFavoriteIds: async (targetUid) => {
+        const records = await fetchUserFavorites(targetUid);
+        return records.map((r) => r.gameId);
+      },
+      addFavorite: addUserFavorite,
+      removeFavorite: removeUserFavorite,
+      onStateChange: (next) => {
+        setCloudState(next);
+      },
+      onError: (kind) => {
+        if (kind === 'load') {
+          showToastRef.current('Could not load synced favorites from your account.', 'error');
+        } else {
+          showToastRef.current('Could not update favorite. Please try again.', 'error');
+        }
+      },
+      onToggleSuccess: (exists, gameTitle) => {
+        showToastRef.current(
+          exists
+            ? `Removed ${gameTitle} from your account favorites.`
+            : `Saved ${gameTitle} to your account favorites.`,
+          'success',
+          exists ? 'Removed Favorite' : 'Favorite Saved',
+        );
+      },
+    });
+  }
 
   useEffect(() => {
-    if (!isSyncedMode || !uid) {
-      setCloudIds([]);
-      return;
-    }
-    void reloadCloudFavorites();
-  }, [isSyncedMode, reloadCloudFavorites, uid]);
+    const controller = controllerRef.current!;
+    controller.activate();
+    return () => {
+      controller.dispose();
+    };
+  }, []);
 
-  const favoriteIds = isSyncedMode ? cloudIds : guest.favoriteIds;
+  useEffect(() => {
+    const controller = controllerRef.current!;
+    void controller.syncContext(isSyncedMode, uid);
+  }, [isSyncedMode, uid]);
+
+  const reloadCloudFavorites = useCallback(async () => {
+    await controllerRef.current?.reload();
+  }, []);
+
+  const boundCloudIds = isSyncedMode && uid && cloudState.uid === uid ? cloudState.ids : [];
+  const favoriteIds = isSyncedMode ? boundCloudIds : guest.favoriteIds;
 
   const isFavorite = useCallback(
     (gameId: string) => favoriteIds.includes(gameId),
@@ -62,45 +97,32 @@ export function useFavorites() {
         guest.toggleFavorite(gameId, gameTitle);
         return;
       }
-
-      const exists = cloudIds.includes(gameId);
-      setCloudIds((prev) =>
-        exists ? prev.filter((id) => id !== gameId) : [gameId, ...prev],
-      );
-
-      const op = exists
-        ? removeUserFavorite(uid, gameId)
-        : addUserFavorite(uid, gameId);
-
-      void op
-        .then(() => {
-          showToast(
-            exists
-              ? `Removed ${gameTitle} from your account favorites.`
-              : `Saved ${gameTitle} to your account favorites.`,
-            'success',
-            exists ? 'Removed Favorite' : 'Favorite Saved',
-          );
-        })
-        .catch(() => {
-          // Roll back optimistic update on failure.
-          setCloudIds((prev) =>
-            exists ? [gameId, ...prev] : prev.filter((id) => id !== gameId),
-          );
-          showToast('Could not update favorite. Please try again.', 'error');
-        });
+      void controllerRef.current?.toggle(gameId, gameTitle);
     },
-    [cloudIds, guest, isSyncedMode, showToast, uid],
+    [guest, isSyncedMode, uid],
   );
 
   const importGuestFavorites = useCallback(async (): Promise<number> => {
-    if (!isSyncedMode || !uid || guest.favoriteIds.length === 0) {
+    const controller = controllerRef.current;
+    const sessionToken = controller?.captureSession() ?? null;
+    if (!controller || !isSyncedMode || !sessionToken || guest.favoriteIds.length === 0) {
       return 0;
     }
-    const count = await importGuestFavoritesToAccount(uid, guest.favoriteIds, cloudIds);
+    const existingIds = cloudState.uid === sessionToken.uid ? cloudState.ids : [];
+    const count = await importGuestFavoritesToAccount(
+      sessionToken.uid,
+      guest.favoriteIds,
+      existingIds,
+    );
+    if (!controller.isSessionCurrent(sessionToken)) {
+      return count;
+    }
     clearStoredGuestFavorites();
     guest.clearFavorites();
     await reloadCloudFavorites();
+    if (!controller.isSessionCurrent(sessionToken)) {
+      return count;
+    }
     if (count > 0) {
       showToast(
         `Imported ${count} local ${count === 1 ? 'favorite' : 'favorites'} to your account.`,
@@ -111,14 +133,14 @@ export function useFavorites() {
       showToast('All local favorites were already saved in your account.', 'info');
     }
     return count;
-  }, [cloudIds, guest, isSyncedMode, reloadCloudFavorites, showToast, uid]);
+  }, [cloudState.ids, cloudState.uid, guest, isSyncedMode, reloadCloudFavorites, showToast]);
 
   return {
     favoriteIds,
     isFavorite,
     toggleFavorite,
     isSyncedMode,
-    loading: isSyncedMode ? loadingCloud : false,
+    loading: isSyncedMode ? (cloudState.uid !== uid || cloudState.loading) : false,
     guestFavoriteIds: guest.favoriteIds,
     importGuestFavorites,
     reloadCloudFavorites,

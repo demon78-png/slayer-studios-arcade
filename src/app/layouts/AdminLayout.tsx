@@ -166,7 +166,7 @@ export function AdminLayout() {
           </div>
         </header>
         <main className="flex-1 p-4 sm:p-6 lg:p-8">
-          <Outlet />
+          <Outlet key={user?.uid ?? 'anonymous'} />
         </main>
       </div>
     </div>

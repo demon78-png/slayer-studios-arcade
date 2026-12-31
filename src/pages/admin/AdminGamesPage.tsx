@@ -286,6 +286,7 @@ export function AdminGamesPage() {
               >
                 <option value="awaiting_url">awaiting_url</option>
                 <option value="draft">draft</option>
+                <option value="unpublished">unpublished</option>
                 <option value="published">published</option>
                 <option value="archived">archived</option>
               </select>

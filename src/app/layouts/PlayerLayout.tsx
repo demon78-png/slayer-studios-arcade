@@ -127,7 +127,7 @@ export function PlayerLayout() {
           </nav>
         </aside>
         <main className="min-w-0 flex-1">
-          <Outlet />
+          <Outlet key={user?.uid ?? 'anonymous'} />
         </main>
       </div>
     </div>

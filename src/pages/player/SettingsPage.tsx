@@ -130,12 +130,18 @@ export function SettingsPage() {
           </Link>
         </div>
 
-        <div>
+        <div className="rounded-2xl border border-[var(--glass-border)] bg-[var(--surface-elevated)] p-4">
           <p className="text-xs font-semibold tracking-wider text-[var(--text-secondary)] uppercase">
-            Signed-In Email (Private)
+            Current Account (Private)
           </p>
-          <p className="mt-1 rounded-xl border border-[var(--glass-border)] bg-[var(--surface-elevated)] px-4 py-2.5 text-sm text-[var(--text-main)]">
+          <p className="mt-1.5 text-sm font-semibold text-[var(--text-main)]">
+            {profile?.displayName ?? user?.displayName ?? 'Slayer Player'}
+          </p>
+          <p className="mt-0.5 text-sm text-[var(--text-secondary)]">
             {user?.email ?? 'Unavailable'}
+          </p>
+          <p className="mt-2 text-xs text-[var(--text-secondary)]/80">
+            This browser may keep you signed in. Sign out when using a shared device.
           </p>
         </div>
 

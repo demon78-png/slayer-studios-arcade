@@ -110,16 +110,24 @@ export function AppRouter() {
             element={
               <InfoPage
                 title="Privacy Policy"
-                subtitle="Draft policy pending review prior to production."
+                subtitle="Draft policy pending legal review prior to public release."
                 isDraftLegal
                 sections={[
                   {
-                    heading: 'Minimal Data Collection',
-                    body: 'Currently, Slayer Arcade stores only your local theme preference in your browser. Firebase Authentication and Cloud Firestore persistence are planned for M3 with explicit privacy controls.',
+                    heading: 'Authentication & Account Information',
+                    body: 'If you sign in with Google, Slayer Arcade uses Firebase Authentication to manage your session in your browser and stores account metadata such as your user ID, email address, email verification status, display name, and optional profile image URL.',
                   },
                   {
-                    heading: 'Profile Visibility & Personalization',
-                    body: 'Once accounts launch, players will be able to control public profile visibility and opt out of deterministic recommendations.',
+                    heading: 'Cloud-Synchronized Player Data',
+                    body: 'For signed-in accounts, Cloud Firestore stores your private settings, optional public profile, saved favorites, game play history, notifications, and progression records (such as achievements and challenge progress). Your private email address is excluded from public profiles.',
+                  },
+                  {
+                    heading: 'Local Browser Storage & Preferences',
+                    body: 'Slayer Arcade uses browser storage for local theme preferences, guest-only favorites (which are never uploaded automatically on sign-in), session-scoped play deduplication, and Firebase Authentication persistence so your browser can keep you signed in.',
+                  },
+                  {
+                    heading: 'Profile Media & Draft Notice',
+                    body: 'When profile picture uploads are enabled, uploaded images are processed through the configured media storage service. This policy is a draft summary of implemented features only; formal legal review, retention policies, and regional compliance notices remain required before broad public release.',
                   },
                 ]}
               />

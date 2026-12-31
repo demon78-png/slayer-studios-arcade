@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState, type FormEvent } from 'react';
+import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import { Link, useLocation } from 'react-router-dom';
 import {
   Flag,
@@ -9,6 +9,7 @@ import {
 } from 'lucide-react';
 import { useAuth } from '../../app/providers/AuthProvider';
 import { useToast } from '../../app/providers/ToastProvider';
+import { createAccountOperationGuard } from '../../lib/auth/accountOperationGuard';
 import { gameReviewWriteSchema } from '../../lib/firebase/validation';
 import {
   computeRatingSummary,
@@ -47,7 +48,9 @@ export function GameReviewsSection({ gameId, gameTitle }: GameReviewsSectionProp
   const { showToast } = useToast();
   const location = useLocation();
   const uid = user?.uid ?? null;
+  const scopeKey = `${gameId}:${uid ?? 'anonymous'}`;
 
+  const [formScopeKey, setFormScopeKey] = useState(scopeKey);
   const [reviews, setReviews] = useState<GameReviewRecord[]>([]);
   const [myReview, setMyReview] = useState<GameReviewRecord | null>(null);
   const [sortMode, setSortMode] = useState<ReviewSortMode>('newest');
@@ -62,8 +65,34 @@ export function GameReviewsSection({ gameId, gameTitle }: GameReviewsSectionProp
   const [formError, setFormError] = useState<string | null>(null);
   const [reportingUserId, setReportingUserId] = useState<string | null>(null);
 
+  const guardRef = useRef<ReturnType<typeof createAccountOperationGuard> | null>(null);
+  if (!guardRef.current) {
+    guardRef.current = createAccountOperationGuard(scopeKey);
+  }
+
   useEffect(() => {
-    let active = true;
+    const guard = guardRef.current!;
+    guard.activate();
+    return () => {
+      guard.dispose();
+    };
+  }, []);
+
+  useEffect(() => {
+    const guard = guardRef.current!;
+    guard.activate();
+    guard.setScope(scopeKey);
+    const opToken = guard.capture();
+
+    setFormScopeKey(scopeKey);
+    setMyReview(null);
+    setRating(5);
+    setTitle('');
+    setBody('');
+    setFormError(null);
+    setSaving(false);
+    setDeleting(false);
+    setReportingUserId(null);
     setLoading(true);
     setLoadError(null);
 
@@ -74,40 +103,63 @@ export function GameReviewsSection({ gameId, gameTitle }: GameReviewsSectionProp
 
     Promise.all(loads)
       .then((results) => {
-        if (!active) return;
+        if (!guard.isCurrent(opToken)) return;
         const publicRows = results[0] as GameReviewRecord[];
         setReviews(publicRows);
         const own = (results[1] as GameReviewRecord | null | undefined) ?? null;
-        setMyReview(own);
-        if (own) {
+        if (own && own.userId === uid) {
+          setMyReview(own);
           setRating(own.rating);
           setTitle(own.title ?? '');
           setBody(own.body);
         } else {
+          setMyReview(null);
           setRating(5);
           setTitle('');
           setBody('');
         }
       })
       .catch(() => {
-        if (!active) return;
+        if (!guard.isCurrent(opToken)) return;
+        setMyReview(null);
+        setRating(5);
+        setTitle('');
+        setBody('');
         setLoadError('Reviews could not be loaded right now.');
       })
       .finally(() => {
-        if (active) setLoading(false);
+        if (guard.isCurrent(opToken)) setLoading(false);
       });
 
     return () => {
-      active = false;
+      // Invalidates this fetch immediately on scope change, Strict Mode cleanup, or unmount.
+      if (guard.isCurrent(opToken)) {
+        guard.dispose();
+      }
     };
-  }, [authReady, gameId, uid]);
+  }, [authReady, gameId, scopeKey, uid]);
+
+  // Prevent even a single-frame flash of previous-account review/form state on UID switch.
+  const isScopeSynced = formScopeKey === scopeKey;
+  const visibleMyReview =
+    isScopeSynced && myReview && uid && myReview.userId === uid ? myReview : null;
+  const visibleRating = isScopeSynced ? rating : 5;
+  const visibleTitle = isScopeSynced ? title : '';
+  const visibleBody = isScopeSynced ? body : '';
+  const visibleFormError = isScopeSynced ? formError : null;
+  const visibleSaving = isScopeSynced ? saving : false;
+  const visibleDeleting = isScopeSynced ? deleting : false;
+  const visibleReportingUserId = isScopeSynced ? reportingUserId : null;
 
   const summary = useMemo(() => computeRatingSummary(reviews), [reviews]);
   const sortedReviews = useMemo(() => sortReviews(reviews, sortMode), [reviews, sortMode]);
 
   const handleSubmit = async (event: FormEvent) => {
     event.preventDefault();
-    if (!uid) return;
+    if (!uid || !isScopeSynced) return;
+    const guard = guardRef.current!;
+    const opToken = guard.capture();
+    const hadOwnReview = Boolean(visibleMyReview);
     setFormError(null);
 
     const authorName =
@@ -117,9 +169,9 @@ export function GameReviewsSection({ gameId, gameTitle }: GameReviewsSectionProp
       userId: uid,
       gameId,
       authorName,
-      rating,
-      title: title.trim() || null,
-      body: body.trim(),
+      rating: visibleRating,
+      title: visibleTitle.trim() || null,
+      body: visibleBody.trim(),
     });
     if (!parsed.success) {
       setFormError(parsed.error.issues[0]?.message ?? 'Please check your review fields.');
@@ -135,32 +187,41 @@ export function GameReviewsSection({ gameId, gameTitle }: GameReviewsSectionProp
         rating: parsed.data.rating,
         title: parsed.data.title ?? null,
         body: parsed.data.body,
-        isUpdate: Boolean(myReview),
+        isUpdate: hadOwnReview,
       });
+      if (!guard.isCurrent(opToken)) return;
       const [freshPublic, freshOwn] = await Promise.all([
         fetchGameReviews(gameId),
         fetchMyGameReview(gameId, uid),
       ]);
+      if (!guard.isCurrent(opToken)) return;
       setReviews(freshPublic);
-      setMyReview(freshOwn);
+      setMyReview(freshOwn && freshOwn.userId === uid ? freshOwn : null);
       showToast(
-        myReview ? 'Your review has been updated.' : 'Thanks for sharing your review!',
+        hadOwnReview ? 'Your review has been updated.' : 'Thanks for sharing your review!',
         'success',
-        myReview ? 'Review Updated' : 'Review Published',
+        hadOwnReview ? 'Review Updated' : 'Review Published',
       );
     } catch {
+      if (!guard.isCurrent(opToken)) return;
       setFormError('Could not save your review right now. Please try again.');
     } finally {
-      setSaving(false);
+      if (guard.isCurrent(opToken)) {
+        setSaving(false);
+      }
     }
   };
 
   const handleDelete = async () => {
-    if (!uid || !myReview) return;
+    if (!uid || !visibleMyReview) return;
+    const guard = guardRef.current!;
+    const opToken = guard.capture();
     setDeleting(true);
     try {
       await deleteGameReview(gameId, uid);
+      if (!guard.isCurrent(opToken)) return;
       const freshPublic = await fetchGameReviews(gameId);
+      if (!guard.isCurrent(opToken)) return;
       setReviews(freshPublic);
       setMyReview(null);
       setRating(5);
@@ -168,9 +229,12 @@ export function GameReviewsSection({ gameId, gameTitle }: GameReviewsSectionProp
       setBody('');
       showToast('Your review was deleted.', 'info', 'Review Deleted');
     } catch {
+      if (!guard.isCurrent(opToken)) return;
       showToast('Could not delete your review.', 'error');
     } finally {
-      setDeleting(false);
+      if (guard.isCurrent(opToken)) {
+        setDeleting(false);
+      }
     }
   };
 
@@ -179,6 +243,9 @@ export function GameReviewsSection({ gameId, gameTitle }: GameReviewsSectionProp
       showToast('Please sign in to report a review.', 'info');
       return;
     }
+    if (!isScopeSynced) return;
+    const guard = guardRef.current!;
+    const opToken = guard.capture();
     setReportingUserId(reviewAuthorId);
     try {
       await submitModerationReport({
@@ -188,15 +255,19 @@ export function GameReviewsSection({ gameId, gameTitle }: GameReviewsSectionProp
         reason: 'inappropriate',
         details: `Flagged review on ${gameTitle} by user ${reviewAuthorId}.`,
       });
+      if (!guard.isCurrent(opToken)) return;
       showToast('Review reported for moderation.', 'success', 'Report Submitted');
     } catch {
+      if (!guard.isCurrent(opToken)) return;
       showToast('Could not submit report right now.', 'error');
     } finally {
-      setReportingUserId(null);
+      if (guard.isCurrent(opToken)) {
+        setReportingUserId(null);
+      }
     }
   };
 
-  const ownModerated = Boolean(myReview && myReview.status !== 'published');
+  const ownModerated = Boolean(visibleMyReview && visibleMyReview.status !== 'published');
 
   return (
     <section aria-label="Player reviews and ratings" className="mt-12 space-y-6">
@@ -299,7 +370,7 @@ export function GameReviewsSection({ gameId, gameTitle }: GameReviewsSectionProp
               <h3 className="text-lg font-bold text-[var(--text-main)]">Review Under Moderation</h3>
               <p className="text-sm text-[var(--text-secondary)]">
                 Your previous review for {gameTitle} was marked{' '}
-                <strong>{myReview?.status}</strong> by a moderator and cannot be republished from
+                <strong>{visibleMyReview?.status}</strong> by a moderator and cannot be republished from
                 the client.
               </p>
             </div>
@@ -307,7 +378,7 @@ export function GameReviewsSection({ gameId, gameTitle }: GameReviewsSectionProp
             <form onSubmit={handleSubmit} className="space-y-4">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <h3 className="text-lg font-bold text-[var(--text-main)]">
-                  {myReview ? 'Edit Your Review' : `Rate ${gameTitle}`}
+                  {visibleMyReview ? 'Edit Your Review' : `Rate ${gameTitle}`}
                 </h3>
                 <div className="flex items-center gap-1" role="radiogroup" aria-label="Star rating">
                   {[1, 2, 3, 4, 5].map((value) => (
@@ -315,14 +386,14 @@ export function GameReviewsSection({ gameId, gameTitle }: GameReviewsSectionProp
                       key={value}
                       type="button"
                       role="radio"
-                      aria-checked={rating === value}
+                      aria-checked={visibleRating === value}
                       aria-label={`${value} star${value === 1 ? '' : 's'}`}
                       onClick={() => setRating(value)}
                       className="rounded-lg p-1 transition hover:scale-110"
                     >
                       <Star
                         className={`h-5 w-5 ${
-                          value <= rating
+                          value <= visibleRating
                             ? 'fill-[var(--gold)] text-[var(--gold)]'
                             : 'text-[var(--text-secondary)]'
                         }`}
@@ -333,12 +404,12 @@ export function GameReviewsSection({ gameId, gameTitle }: GameReviewsSectionProp
                 </div>
               </div>
 
-              {formError && (
+              {visibleFormError && (
                 <p
                   role="alert"
                   className="rounded-xl border border-red-500/30 bg-red-500/10 px-3.5 py-2 text-xs text-red-200"
                 >
-                  {formError}
+                  {visibleFormError}
                 </p>
               )}
 
@@ -350,7 +421,7 @@ export function GameReviewsSection({ gameId, gameTitle }: GameReviewsSectionProp
                   id="review-title"
                   type="text"
                   maxLength={80}
-                  value={title}
+                  value={visibleTitle}
                   onChange={(event) => setTitle(event.target.value)}
                   placeholder="Short summary of your experience"
                   className="mt-1 w-full rounded-xl border border-[var(--glass-border)] bg-[var(--surface-elevated)] px-3.5 py-2 text-sm text-[var(--text-main)] placeholder:text-[var(--text-secondary)] focus:border-[var(--accent)] focus:outline-none"
@@ -366,7 +437,7 @@ export function GameReviewsSection({ gameId, gameTitle }: GameReviewsSectionProp
                   rows={3}
                   required
                   maxLength={1000}
-                  value={body}
+                  value={visibleBody}
                   onChange={(event) => setBody(event.target.value)}
                   placeholder="Share honest feedback about gameplay, controls, or performance..."
                   className="mt-1 w-full rounded-xl border border-[var(--glass-border)] bg-[var(--surface-elevated)] px-3.5 py-2 text-sm text-[var(--text-main)] placeholder:text-[var(--text-secondary)] focus:border-[var(--accent)] focus:outline-none"
@@ -374,14 +445,14 @@ export function GameReviewsSection({ gameId, gameTitle }: GameReviewsSectionProp
               </div>
 
               <div className="flex flex-wrap items-center justify-between gap-2">
-                {myReview ? (
+                {visibleMyReview ? (
                   <button
                     type="button"
-                    disabled={deleting}
+                    disabled={visibleDeleting}
                     onClick={handleDelete}
                     className="inline-flex items-center gap-1.5 rounded-full border border-red-500/35 px-4 py-2 text-xs font-semibold text-red-300 transition hover:bg-red-500/10 disabled:opacity-50"
                   >
-                    {deleting ? (
+                    {visibleDeleting ? (
                       <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
                     ) : (
                       <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
@@ -389,16 +460,16 @@ export function GameReviewsSection({ gameId, gameTitle }: GameReviewsSectionProp
                     Delete Review
                   </button>
                 ) : (
-                  <span className="text-xs text-[var(--text-secondary)]">{body.length}/1000</span>
+                  <span className="text-xs text-[var(--text-secondary)]">{visibleBody.length}/1000</span>
                 )}
 
                 <button
                   type="submit"
-                  disabled={saving}
+                  disabled={visibleSaving}
                   className="btn-gradient inline-flex items-center gap-2 rounded-full px-5 py-2 text-xs font-semibold disabled:opacity-60"
                 >
-                  {saving && <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />}
-                  {myReview ? 'Update Review' : 'Publish Review'}
+                  {visibleSaving && <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />}
+                  {visibleMyReview ? 'Update Review' : 'Publish Review'}
                 </button>
               </div>
             </form>
@@ -440,7 +511,7 @@ export function GameReviewsSection({ gameId, gameTitle }: GameReviewsSectionProp
                 {uid && uid !== review.userId && (
                   <button
                     type="button"
-                    disabled={reportingUserId === review.userId}
+                    disabled={visibleReportingUserId === review.userId}
                     onClick={() => handleReportReview(review.userId)}
                     className="inline-flex items-center gap-1 rounded-full border border-[var(--glass-border)] px-3 py-1 text-xs text-[var(--text-secondary)] transition hover:border-amber-500/40 hover:text-amber-300 disabled:opacity-50"
                   >

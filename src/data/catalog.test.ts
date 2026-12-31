@@ -103,6 +103,18 @@ describe('Slayer Studios starter catalog', () => {
     ]);
     expect(getStatusLabel('awaiting_url')).toBe('Awaiting Build');
     expect(getStatusLabel('draft')).toBe('Draft');
+    expect(getStatusLabel('unpublished')).toBe('Unpublished');
+    expect(getStatusLabel('archived')).toBe('Archived');
+
+    const withUnpublished = filterAndSortGames(
+      [
+        { ...SLAYER_CATALOG[0]!, id: 'arch', slug: 'arch', title: 'Arch', status: 'archived' },
+        { ...SLAYER_CATALOG[0]!, id: 'unpub', slug: 'unpub', title: 'Unpub', status: 'unpublished' },
+        { ...SLAYER_CATALOG[0]!, id: 'drf', slug: 'drf', title: 'Drf', status: 'draft' },
+      ],
+      { search: '', category: 'all', sort: 'status' },
+    );
+    expect(withUnpublished.map((g) => g.status)).toEqual(['draft', 'unpublished', 'archived']);
   });
 
   it('looks up games by slug and returns related titles without self-reference', () => {

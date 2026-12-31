@@ -100,6 +100,12 @@ export function AuthPage({ mode }: AuthPageProps) {
             </p>
           </div>
           <div className="flex items-start gap-2">
+            <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-[var(--accent)]" aria-hidden="true" />
+            <p>
+              This browser may keep you signed in. Sign out when using a shared device.
+            </p>
+          </div>
+          <div className="flex items-start gap-2">
             <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-[var(--accent)]" aria-hidden="true" />
             <p>
               By continuing, you acknowledge the draft{' '}

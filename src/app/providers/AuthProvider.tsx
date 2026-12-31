@@ -32,6 +32,14 @@ import {
 } from '../../lib/firebase/validation';
 import type { StaffRoleName, UserPrivateProfile } from '../../types/auth';
 import { useTheme } from './ThemeProvider';
+import {
+  computeIsAdmin,
+  createAuthSessionController,
+  selectBoundProfile,
+  selectBoundStaffRole,
+  type AuthSessionSnapshot,
+  type AuthSyncOutcome,
+} from './authSessionController';
 
 const BOOTSTRAPPED_OWNER_EMAIL = 'danny2010qwert@gmail.com';
 
@@ -61,16 +69,21 @@ function logAuthDiagnostic(context: string, error: unknown): void {
   console.error(`[Auth:${context}]`, code ?? 'unknown-error');
 }
 
+const INITIAL_SESSION_SNAPSHOT: AuthSessionSnapshot<User> = {
+  user: null,
+  profileState: null,
+  staffRoleState: null,
+  authReady: false,
+  authError: null,
+};
+
 export function AuthProvider({ children }: { children: ReactNode }) {
   const { preference } = useTheme();
   const preferenceRef = useRef(preference);
   preferenceRef.current = preference;
-  const [user, setUser] = useState<User | null>(null);
-  const [profile, setProfile] = useState<UserPrivateProfile | null>(null);
-  const [staffRole, setStaffRole] = useState<StaffRoleName | null>(null);
-  const [authReady, setAuthReady] = useState(false);
+
+  const [session, setSession] = useState<AuthSessionSnapshot<User>>(INITIAL_SESSION_SNAPSHOT);
   const [authBusy, setAuthBusy] = useState(false);
-  const [authError, setAuthError] = useState<string | null>(null);
   const [dbReachable, setDbReachable] = useState<boolean | null>(null);
 
   useEffect(() => {
@@ -86,7 +99,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   }, []);
 
   const syncUserDocuments = useCallback(
-    async (firebaseUser: User) => {
+    async (firebaseUser: User, isCurrent: () => boolean): Promise<AuthSyncOutcome> => {
       const userPath = `users/${firebaseUser.uid}`;
       const publicPath = `publicProfiles/${firebaseUser.uid}`;
       const staffPath = `staffRoles/${firebaseUser.uid}`;
@@ -96,11 +109,19 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       try {
         existingSnap = await getDoc(userRef);
       } catch (error) {
+        if (!isCurrent()) {
+          return { profile: null, staffRole: null };
+        }
         handleFirestoreError(error, OperationType.GET, userPath);
       }
 
+      if (!isCurrent()) {
+        return { profile: null, staffRole: null };
+      }
+
+      let nextProfile: UserPrivateProfile | null = null;
       if (existingSnap.exists()) {
-        setProfile(existingSnap.data() as UserPrivateProfile);
+        nextProfile = existingSnap.data() as UserPrivateProfile;
       } else if (firebaseUser.email && firebaseUser.emailVerified) {
         const displayName = sanitizeDisplayName(firebaseUser.displayName, firebaseUser.email);
         const safePhotoUrl = sanitizeOptionalHttpsUrl(firebaseUser.photoURL);
@@ -140,67 +161,107 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         try {
           await batch.commit();
         } catch (error) {
+          if (!isCurrent()) {
+            return { profile: null, staffRole: null };
+          }
           handleFirestoreError(error, OperationType.WRITE, `${userPath}+${publicPath}`);
+        }
+
+        if (!isCurrent()) {
+          return { profile: null, staffRole: null };
         }
 
         try {
           const createdSnap = await getDoc(userRef);
+          if (!isCurrent()) {
+            return { profile: null, staffRole: null };
+          }
           if (createdSnap.exists()) {
-            setProfile(createdSnap.data() as UserPrivateProfile);
+            nextProfile = createdSnap.data() as UserPrivateProfile;
           }
         } catch (error) {
+          if (!isCurrent()) {
+            return { profile: null, staffRole: null };
+          }
           handleFirestoreError(error, OperationType.GET, userPath);
         }
       }
 
+      if (!isCurrent()) {
+        return { profile: null, staffRole: null };
+      }
+
+      let nextStaffRole: StaffRoleName | null = null;
       try {
         const staffSnap = await getDoc(doc(db, 'staffRoles', firebaseUser.uid));
+        if (!isCurrent()) {
+          return { profile: null, staffRole: null };
+        }
         if (staffSnap.exists()) {
           const roleValue = staffSnap.data().role as StaffRoleName | undefined;
-          setStaffRole(roleValue ?? null);
-        } else {
-          setStaffRole(null);
+          nextStaffRole = roleValue ?? null;
         }
       } catch (error) {
+        if (!isCurrent()) {
+          return { profile: null, staffRole: null };
+        }
+        // Fail closed on staff-role read errors while retaining profile error reporting.
         handleFirestoreError(error, OperationType.GET, staffPath);
       }
+
+      return { profile: nextProfile, staffRole: nextStaffRole };
     },
     [],
   );
 
+  const controllerRef = useRef<ReturnType<typeof createAuthSessionController<User>> | null>(null);
+  if (!controllerRef.current) {
+    controllerRef.current = createAuthSessionController<User>({
+      syncUserDocuments,
+      fetchProfile: async (currentUser, isCurrent) => {
+        const path = `users/${currentUser.uid}`;
+        try {
+          const snap = await getDoc(doc(db, 'users', currentUser.uid));
+          if (!isCurrent()) {
+            return null;
+          }
+          return snap.exists() ? (snap.data() as UserPrivateProfile) : null;
+        } catch (error) {
+          if (!isCurrent()) {
+            return null;
+          }
+          handleFirestoreError(error, OperationType.GET, path);
+        }
+      },
+      mapError: mapFirebaseAuthError,
+      onDiagnostic: logAuthDiagnostic,
+      onStateChange: (snapshot) => {
+        setSession(snapshot);
+      },
+    });
+  }
+
   useEffect(() => {
-    const unsubscribe = onAuthStateChanged(auth, async (nextUser) => {
-      setAuthError(null);
-      setUser(nextUser);
-
-      if (!nextUser) {
-        setProfile(null);
-        setStaffRole(null);
-        setAuthReady(true);
-        return;
-      }
-
-      try {
-        await syncUserDocuments(nextUser);
-      } catch (error) {
-        logAuthDiagnostic('syncUserDocuments', error);
-        setAuthError(mapFirebaseAuthError(error));
-      } finally {
-        setAuthReady(true);
-      }
+    const controller = controllerRef.current!;
+    controller.activate();
+    const unsubscribe = onAuthStateChanged(auth, (nextUser) => {
+      void controller.handleAuthStateChanged(nextUser);
     });
 
-    return unsubscribe;
-  }, [syncUserDocuments]);
+    return () => {
+      controller.dispose();
+      unsubscribe();
+    };
+  }, []);
 
   const signInWithGoogle = useCallback(async () => {
-    setAuthError(null);
+    controllerRef.current?.clearAuthError();
     setAuthBusy(true);
     try {
       await signInWithPopup(auth, googleProvider);
     } catch (error) {
       logAuthDiagnostic('signInWithGoogle', error);
-      setAuthError(mapFirebaseAuthError(error));
+      controllerRef.current?.setAuthError(mapFirebaseAuthError(error));
       throw error;
     } finally {
       setAuthBusy(false);
@@ -208,13 +269,13 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   }, []);
 
   const signOut = useCallback(async () => {
-    setAuthError(null);
+    controllerRef.current?.clearAuthError();
     setAuthBusy(true);
     try {
       await firebaseSignOut(auth);
     } catch (error) {
       logAuthDiagnostic('signOut', error);
-      setAuthError(mapFirebaseAuthError(error));
+      controllerRef.current?.setAuthError(mapFirebaseAuthError(error));
       throw error;
     } finally {
       setAuthBusy(false);
@@ -222,45 +283,41 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   }, []);
 
   const refreshProfile = useCallback(async () => {
-    if (!user) return;
-    const path = `users/${user.uid}`;
-    try {
-      const snap = await getDoc(doc(db, 'users', user.uid));
-      if (snap.exists()) {
-        setProfile(snap.data() as UserPrivateProfile);
-      }
-    } catch (error) {
-      handleFirestoreError(error, OperationType.GET, path);
-    }
-  }, [user]);
+    await controllerRef.current?.refreshProfile();
+  }, []);
 
   const updateProfileLocal = useCallback((next: UserPrivateProfile) => {
-    setProfile(next);
+    controllerRef.current?.updateProfileLocal(next);
   }, []);
 
   const clearAuthError = useCallback(() => {
-    setAuthError(null);
+    controllerRef.current?.clearAuthError();
   }, []);
 
-  const isAdmin = useMemo(() => {
-    if (!user || !user.emailVerified) {
-      return false;
-    }
-    if (user.email === BOOTSTRAPPED_OWNER_EMAIL) {
-      return true;
-    }
-    return staffRole === 'owner' || staffRole === 'admin';
-  }, [staffRole, user]);
+  const profile = useMemo(
+    () => selectBoundProfile(session.user, session.profileState),
+    [session.profileState, session.user],
+  );
+
+  const staffRole = useMemo(
+    () => selectBoundStaffRole(session.user, session.staffRoleState),
+    [session.staffRoleState, session.user],
+  );
+
+  const isAdmin = useMemo(
+    () => computeIsAdmin(session.user, session.staffRoleState, BOOTSTRAPPED_OWNER_EMAIL),
+    [session.staffRoleState, session.user],
+  );
 
   const value = useMemo<AuthContextValue>(
     () => ({
-      user,
+      user: session.user,
       profile,
       staffRole,
       isAdmin,
-      authReady,
+      authReady: session.authReady,
       authBusy,
-      authError,
+      authError: session.authError,
       dbReachable,
       signInWithGoogle,
       signOut,
@@ -270,18 +327,18 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     }),
     [
       authBusy,
-      authError,
-      authReady,
       clearAuthError,
       dbReachable,
       isAdmin,
       profile,
       refreshProfile,
+      session.authError,
+      session.authReady,
+      session.user,
       signInWithGoogle,
       signOut,
       staffRole,
       updateProfileLocal,
-      user,
     ],
   );
 

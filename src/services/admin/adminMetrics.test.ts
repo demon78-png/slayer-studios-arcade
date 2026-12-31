@@ -19,7 +19,7 @@ describe('adminMetrics', () => {
   it('computes game status breakdowns accurately with empty and populated inputs', () => {
     expect(computeGameStatusBreakdown([])).toEqual({
       total: 0,
-      byStatus: { published: 0, awaiting_url: 0, draft: 0, archived: 0 },
+      byStatus: { published: 0, awaiting_url: 0, draft: 0, unpublished: 0, archived: 0 },
     });
     expect(
       computeGameStatusBreakdown([
@@ -27,10 +27,11 @@ describe('adminMetrics', () => {
         { status: 'awaiting_url' },
         { status: 'awaiting_url' },
         { status: 'draft' },
+        { status: 'unpublished' },
       ]),
     ).toEqual({
-      total: 4,
-      byStatus: { published: 1, awaiting_url: 2, draft: 1, archived: 0 },
+      total: 5,
+      byStatus: { published: 1, awaiting_url: 2, draft: 1, unpublished: 1, archived: 0 },
     });
   });
 

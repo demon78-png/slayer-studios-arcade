@@ -22,6 +22,7 @@ import {
 import {
   collection,
   deleteDoc,
+  deleteField,
   doc,
   getDoc,
   getDocs,
@@ -656,3 +657,747 @@ describe('Slayer Arcade Firestore Rules — Legacy Compatibility & Atomic Avatar
     );
   });
 });
+
+describe('Slayer Arcade Firestore Rules — M12 Phase 2B.1.2 Publication Hardening', () => {
+  const OWNER_CTX = { email: BOOTSTRAPPED_OWNER_EMAIL, email_verified: true };
+  const PLAYER_CTX = { email: 'p1@example.com', email_verified: true };
+  const BUILD_URL = 'https://games.workers.dev/g/pub-sec/bld_1/index.html';
+  const BUILD_URL_2 = 'https://games.workers.dev/g/pub-sec/bld_2/index.html';
+
+  async function seedLegacyGame(gameId: string, overrides: Record<string, unknown> = {}) {
+    await testEnv.withSecurityRulesDisabled(async (ctx) => {
+      await setDoc(doc(ctx.firestore(), 'games', gameId), {
+        id: gameId,
+        slug: gameId,
+        title: 'Legacy Title',
+        shortDescription: 'Legacy short description.',
+        description: 'Legacy full description.',
+        categories: ['Arcade'],
+        tags: ['retro'],
+        coverUrl: 'https://example.com/cover.webp',
+        launchUrl: null,
+        status: 'draft',
+        featured: false,
+        staffPick: false,
+        isNew: false,
+        supportsMobile: true,
+        supportsDesktop: true,
+        accentGradient: 'from-violet-500 to-cyan-500',
+        createdAt: new Date('2026-01-01T00:00:00Z'),
+        updatedAt: new Date('2026-01-01T00:00:00Z'),
+        ...overrides,
+      });
+    });
+  }
+
+  it('restricts unpublished games to authorized admins only', async () => {
+    await seedLegacyGame('unpub-game', { status: 'unpublished', launchUrl: null });
+    await seedLegacyGame('live-game', { status: 'published', launchUrl: 'https://example.com/play' });
+
+    const anonDb = testEnv.unauthenticatedContext().firestore();
+    const playerDb = testEnv.authenticatedContext('player_1', PLAYER_CTX).firestore();
+    const ownerDb = testEnv.authenticatedContext('owner_1', OWNER_CTX).firestore();
+
+    await assertFails(getDoc(doc(anonDb, 'games', 'unpub-game')));
+    await assertFails(getDocs(query(collection(anonDb, 'games'), where('status', '==', 'unpublished'))));
+    await assertFails(getDoc(doc(playerDb, 'games', 'unpub-game')));
+    await assertFails(getDocs(query(collection(playerDb, 'games'), where('status', '==', 'unpublished'))));
+
+    await assertSucceeds(getDoc(doc(anonDb, 'games', 'live-game')));
+    await assertSucceeds(getDoc(doc(ownerDb, 'games', 'unpub-game')));
+    await assertSucceeds(getDocs(query(collection(ownerDb, 'games'), where('status', '==', 'unpublished'))));
+  });
+
+  it('requires new game documents to start without publication metadata or incoherent unpublished launchUrl', async () => {
+    const ownerDb = testEnv.authenticatedContext('owner_1', OWNER_CTX).firestore();
+
+    const forbiddenInitialFields: Array<[string, Record<string, unknown>]> = [
+      ['create-token', { publishFencingToken: 1 }],
+      ['create-opid', { publishOperationId: 'idem_create_01' }],
+      ['create-build', { activeBuildId: 'bld_1' }],
+      ['create-size', { buildSizeBytes: 100 }],
+      ['create-count', { buildFileCount: 2 }],
+      ['create-pub-at', { publishedAt: serverTimestamp() }],
+      ['create-unpub-url', { status: 'unpublished', launchUrl: 'https://example.com/stale' }],
+    ];
+
+    for (const [gameId, extra] of forbiddenInitialFields) {
+      await assertFails(
+        setDoc(doc(ownerDb, 'games', gameId), validGamePayload({ id: gameId, slug: gameId, ...extra })),
+      );
+    }
+
+    // Valid new doc with omitted or null publication metadata succeeds.
+    await assertSucceeds(
+      setDoc(
+        doc(ownerDb, 'games', 'fresh-draft'),
+        validGamePayload({
+          id: 'fresh-draft',
+          slug: 'fresh-draft',
+          status: 'draft',
+          activeBuildId: null,
+          buildSizeBytes: null,
+          buildFileCount: null,
+          publishedAt: null,
+          publishOperationId: null,
+          publishFencingToken: null,
+        }),
+      ),
+    );
+  });
+
+  it('rejects storagePrefix, entryPoint, invalid publishOperationId, and out-of-bounds metadata', async () => {
+    const ownerDb = testEnv.authenticatedContext('owner_1', OWNER_CTX).firestore();
+    await seedLegacyGame('bad-meta-target');
+
+    for (const extra of [
+      { storagePrefix: 'games/bad/bld_1/' },
+      { entryPoint: 'index.html' },
+    ]) {
+      await assertFails(
+        setDoc(
+          doc(ownerDb, 'games', 'private-field-create'),
+          validGamePayload({ id: 'private-field-create', slug: 'private-field-create', ...extra }),
+        ),
+      );
+      await assertFails(
+        updateDoc(doc(ownerDb, 'games', 'bad-meta-target'), {
+          ...extra,
+          updatedAt: serverTimestamp(),
+        }),
+      );
+    }
+
+    const basePublish = {
+      status: 'published',
+      activeBuildId: 'bld_1',
+      launchUrl: 'https://games.workers.dev/g/bad-meta-target/bld_1/index.html',
+      buildSizeBytes: 512,
+      buildFileCount: 3,
+      publishedAt: serverTimestamp(),
+      publishOperationId: 'idem_valid_001',
+      publishFencingToken: 1,
+      updatedAt: serverTimestamp(),
+    };
+
+    const invalidCommits: Array<Record<string, unknown>> = [
+      { publishOperationId: 'short' },
+      { publishOperationId: 'a'.repeat(129) },
+      { publishOperationId: 'admin@example.test' },
+      { publishOperationId: 'has spaces' },
+      { publishOperationId: 'has/slash' },
+      { buildSizeBytes: -1 },
+      { buildSizeBytes: 524_288_001 },
+      { buildSizeBytes: 12.5 },
+      { buildFileCount: -1 },
+      { buildFileCount: 2001 },
+      { buildFileCount: 1.5 },
+      { publishFencingToken: 0 },
+      { publishFencingToken: 1_000_000_001 },
+      { publishFencingToken: 1.5 },
+      { activeBuildId: '../traversal' },
+    ];
+
+    for (const override of invalidCommits) {
+      await assertFails(updateDoc(doc(ownerDb, 'games', 'bad-meta-target'), { ...basePublish, ...override }));
+    }
+  });
+
+  it('preserves legacy unfenced game compatibility and blocks mixing metadata with publication updates', async () => {
+    const ownerDb = testEnv.authenticatedContext('owner_1', OWNER_CTX).firestore();
+    await seedLegacyGame('legacy-compat');
+
+    // Legacy unfenced metadata + manual status/external URL edit succeeds.
+    await assertSucceeds(
+      updateDoc(doc(ownerDb, 'games', 'legacy-compat'), {
+        title: 'Legacy Renamed',
+        status: 'published',
+        launchUrl: 'https://example.com/legacy-external',
+        updatedAt: serverTimestamp(),
+      }),
+    );
+
+    // Legacy unfenced game cannot switch to unpublished while keeping a non-null launchUrl.
+    await assertFails(
+      updateDoc(doc(ownerDb, 'games', 'legacy-compat'), {
+        status: 'unpublished',
+        updatedAt: serverTimestamp(),
+      }),
+    );
+
+    // Legacy unfenced game can switch to unpublished when clearing launchUrl.
+    await assertSucceeds(
+      updateDoc(doc(ownerDb, 'games', 'legacy-compat'), {
+        status: 'unpublished',
+        launchUrl: null,
+        updatedAt: serverTimestamp(),
+      }),
+    );
+
+    // Transition to fenced published build succeeds via atomic publication branch.
+    await assertSucceeds(
+      updateDoc(doc(ownerDb, 'games', 'legacy-compat'), {
+        status: 'published',
+        activeBuildId: 'bld_legacy_1',
+        launchUrl: 'https://games.workers.dev/g/legacy-compat/bld_legacy_1/index.html',
+        buildSizeBytes: 1024,
+        buildFileCount: 4,
+        publishedAt: serverTimestamp(),
+        publishOperationId: 'idem_legacy_pub_1',
+        publishFencingToken: 1,
+        updatedAt: serverTimestamp(),
+      }),
+    );
+
+    // Ordinary metadata-only update still succeeds on fenced game without altering publish fields.
+    await assertSucceeds(
+      updateDoc(doc(ownerDb, 'games', 'legacy-compat'), {
+        title: 'Fenced Metadata Edit',
+        updatedAt: serverTimestamp(),
+      }),
+    );
+
+    // Mixing ordinary metadata (title) with publication fields or status/launchUrl is denied.
+    await assertFails(
+      updateDoc(doc(ownerDb, 'games', 'legacy-compat'), {
+        title: 'Mixed Edit Blocked',
+        status: 'unpublished',
+        activeBuildId: null,
+        launchUrl: null,
+        buildSizeBytes: null,
+        buildFileCount: null,
+        publishedAt: null,
+        publishOperationId: 'idem_legacy_mix_2',
+        publishFencingToken: 2,
+        updatedAt: serverTimestamp(),
+      }),
+    );
+    await assertFails(
+      updateDoc(doc(ownerDb, 'games', 'legacy-compat'), {
+        status: 'draft',
+        updatedAt: serverTimestamp(),
+      }),
+    );
+    await assertFails(
+      updateDoc(doc(ownerDb, 'games', 'legacy-compat'), {
+        launchUrl: 'https://example.com/override',
+        updatedAt: serverTimestamp(),
+      }),
+    );
+  });
+
+  it('enforces bounded monotonic fencing tokens and rejects removal, nulling, reuse, lowering, and jumps', async () => {
+    const ownerDb = testEnv.authenticatedContext('owner_1', OWNER_CTX).firestore();
+    await seedLegacyGame('pub-sec');
+
+    // Initial jump > 10 rejected.
+    await assertFails(
+      updateDoc(doc(ownerDb, 'games', 'pub-sec'), {
+        status: 'published',
+        activeBuildId: 'bld_1',
+        launchUrl: BUILD_URL,
+        buildSizeBytes: 100,
+        buildFileCount: 1,
+        publishedAt: serverTimestamp(),
+        publishOperationId: 'idem_jump_init',
+        publishFencingToken: 50,
+        updatedAt: serverTimestamp(),
+      }),
+    );
+
+    // Initial publish with token 1 succeeds.
+    await assertSucceeds(
+      updateDoc(doc(ownerDb, 'games', 'pub-sec'), {
+        status: 'published',
+        activeBuildId: 'bld_1',
+        launchUrl: BUILD_URL,
+        buildSizeBytes: 100,
+        buildFileCount: 1,
+        publishedAt: serverTimestamp(),
+        publishOperationId: 'idem_pub_001',
+        publishFencingToken: 1,
+        updatedAt: serverTimestamp(),
+      }),
+    );
+
+    // Normal increment 1 -> 2 succeeds.
+    await assertSucceeds(
+      updateDoc(doc(ownerDb, 'games', 'pub-sec'), {
+        status: 'published',
+        activeBuildId: 'bld_2',
+        launchUrl: BUILD_URL_2,
+        buildSizeBytes: 200,
+        buildFileCount: 2,
+        publishedAt: serverTimestamp(),
+        publishOperationId: 'idem_pub_002',
+        publishFencingToken: 2,
+        updatedAt: serverTimestamp(),
+      }),
+    );
+
+    // Bounded D1 abort-skip 2 -> 4 succeeds.
+    await assertSucceeds(
+      updateDoc(doc(ownerDb, 'games', 'pub-sec'), {
+        status: 'published',
+        activeBuildId: 'bld_2',
+        launchUrl: BUILD_URL_2,
+        buildSizeBytes: 200,
+        buildFileCount: 2,
+        publishedAt: serverTimestamp(),
+        publishOperationId: 'idem_pub_004',
+        publishFencingToken: 4,
+        updatedAt: serverTimestamp(),
+      }),
+    );
+
+    // Reuse token (4 -> 4), lower token (4 -> 3), reuse publishOperationId, and large jumps rejected.
+    for (const bad of [
+      { publishFencingToken: 4, publishOperationId: 'idem_reuse_tok' },
+      { publishFencingToken: 3, publishOperationId: 'idem_lower_tok' },
+      { publishFencingToken: 5, publishOperationId: 'idem_pub_004' },
+      { publishFencingToken: 15, publishOperationId: 'idem_jump_small' },
+      { publishFencingToken: 1_000_000_000, publishOperationId: 'idem_jump_max' },
+    ]) {
+      await assertFails(
+        updateDoc(doc(ownerDb, 'games', 'pub-sec'), {
+          status: 'published',
+          activeBuildId: 'bld_2',
+          launchUrl: BUILD_URL_2,
+          buildSizeBytes: 200,
+          buildFileCount: 2,
+          publishedAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+          ...bad,
+        }),
+      );
+    }
+
+    // Nulling or deleting publishFencingToken rejected.
+    await assertFails(
+      updateDoc(doc(ownerDb, 'games', 'pub-sec'), {
+        publishFencingToken: null,
+        updatedAt: serverTimestamp(),
+      }),
+    );
+    await assertFails(
+      updateDoc(doc(ownerDb, 'games', 'pub-sec'), {
+        publishFencingToken: deleteField(),
+        updatedAt: serverTimestamp(),
+      }),
+    );
+  });
+
+  it('enforces REQUEST_TIME publishedAt timestamps and unpublished-state coherence', async () => {
+    const ownerDb = testEnv.authenticatedContext('owner_1', OWNER_CTX).firestore();
+    await seedLegacyGame('coherent-game');
+
+    // Backdated / client-supplied publishedAt rejected.
+    await assertFails(
+      updateDoc(doc(ownerDb, 'games', 'coherent-game'), {
+        status: 'published',
+        activeBuildId: 'bld_1',
+        launchUrl: 'https://games.workers.dev/g/coherent-game/bld_1/index.html',
+        buildSizeBytes: 100,
+        buildFileCount: 1,
+        publishedAt: new Date('2020-01-01T00:00:00Z'),
+        publishOperationId: 'idem_backdated_1',
+        publishFencingToken: 1,
+        updatedAt: serverTimestamp(),
+      }),
+    );
+
+    // Published without activeBuildId or launchUrl rejected.
+    await assertFails(
+      updateDoc(doc(ownerDb, 'games', 'coherent-game'), {
+        status: 'published',
+        activeBuildId: null,
+        launchUrl: 'https://games.workers.dev/g/coherent-game/bld_1/index.html',
+        buildSizeBytes: 100,
+        buildFileCount: 1,
+        publishedAt: serverTimestamp(),
+        publishOperationId: 'idem_no_bld_1',
+        publishFencingToken: 1,
+        updatedAt: serverTimestamp(),
+      }),
+    );
+
+    // Valid serverTimestamp() publish succeeds.
+    await assertSucceeds(
+      updateDoc(doc(ownerDb, 'games', 'coherent-game'), {
+        status: 'published',
+        activeBuildId: 'bld_1',
+        launchUrl: 'https://games.workers.dev/g/coherent-game/bld_1/index.html',
+        buildSizeBytes: 100,
+        buildFileCount: 1,
+        publishedAt: serverTimestamp(),
+        publishOperationId: 'idem_coh_pub_1',
+        publishFencingToken: 1,
+        updatedAt: serverTimestamp(),
+      }),
+    );
+
+    // Unpublished leaving any active build field non-null is rejected.
+    for (const staleField of [
+      { activeBuildId: 'bld_1' },
+      { launchUrl: 'https://games.workers.dev/g/coherent-game/bld_1/index.html' },
+      { buildSizeBytes: 100 },
+      { buildFileCount: 1 },
+      { publishedAt: serverTimestamp() },
+    ]) {
+      await assertFails(
+        updateDoc(doc(ownerDb, 'games', 'coherent-game'), {
+          status: 'unpublished',
+          activeBuildId: null,
+          launchUrl: null,
+          buildSizeBytes: null,
+          buildFileCount: null,
+          publishedAt: null,
+          publishOperationId: 'idem_coh_bad_unpub',
+          publishFencingToken: 2,
+          updatedAt: serverTimestamp(),
+          ...staleField,
+        }),
+      );
+    }
+
+    // Valid coherent unpublish clearing publishedAt and all build fields succeeds.
+    await assertSucceeds(
+      updateDoc(doc(ownerDb, 'games', 'coherent-game'), {
+        status: 'unpublished',
+        activeBuildId: null,
+        launchUrl: null,
+        buildSizeBytes: null,
+        buildFileCount: null,
+        publishedAt: null,
+        publishOperationId: 'idem_coh_unpub_2',
+        publishFencingToken: 2,
+        updatedAt: serverTimestamp(),
+      }),
+    );
+  });
+});
+
+describe('Slayer Arcade Firestore Rules — M12 Phase 2B.2 Extended Security Verification', () => {
+  const OWNER_CTX = { email: BOOTSTRAPPED_OWNER_EMAIL, email_verified: true };
+  const STAFF_ADMIN_CTX = { email: 'staff-admin@example.com', email_verified: true };
+  const MOD_CTX = { email: 'mod@example.com', email_verified: true };
+  const EDITOR_CTX = { email: 'editor@example.com', email_verified: true };
+  const PLAYER_CTX = { email: 'player@example.com', email_verified: true };
+
+  async function seedStaffRoles() {
+    await testEnv.withSecurityRulesDisabled(async (ctx) => {
+      const db = ctx.firestore();
+      const now = new Date('2026-01-01T00:00:00Z');
+      for (const [uid, role] of [
+        ['staff_admin_1', 'admin'],
+        ['mod_1', 'moderator'],
+        ['editor_1', 'content_editor'],
+      ] as const) {
+        await setDoc(doc(db, 'staffRoles', uid), {
+          uid,
+          role,
+          assignedBy: 'owner_1',
+          createdAt: now,
+          updatedAt: now,
+        });
+      }
+    });
+  }
+
+  async function seedBaseGame(gameId: string, overrides: Record<string, unknown> = {}) {
+    await testEnv.withSecurityRulesDisabled(async (ctx) => {
+      await setDoc(doc(ctx.firestore(), 'games', gameId), {
+        id: gameId,
+        slug: gameId,
+        title: 'Base Game',
+        shortDescription: 'Short description.',
+        description: 'Full description.',
+        categories: ['Arcade'],
+        tags: ['action'],
+        coverUrl: 'https://example.com/cover.webp',
+        launchUrl: null,
+        status: 'draft',
+        featured: false,
+        staffPick: false,
+        isNew: false,
+        supportsMobile: true,
+        supportsDesktop: true,
+        accentGradient: 'from-violet-500 to-cyan-500',
+        createdAt: new Date('2026-01-01T00:00:00Z'),
+        updatedAt: new Date('2026-01-01T00:00:00Z'),
+        ...overrides,
+      });
+    });
+  }
+
+  it('4A: denies moderator, content_editor, unverified admin, player, and anon from publication operations; allows verified staff admin', async () => {
+    await seedStaffRoles();
+    await seedBaseGame('rbac-game', { status: 'unpublished', launchUrl: null });
+
+    const anonDb = testEnv.unauthenticatedContext().firestore();
+    const playerDb = testEnv.authenticatedContext('player_1', PLAYER_CTX).firestore();
+    const modDb = testEnv.authenticatedContext('mod_1', MOD_CTX).firestore();
+    const editorDb = testEnv.authenticatedContext('editor_1', EDITOR_CTX).firestore();
+    const unverifiedAdminDb = testEnv
+      .authenticatedContext('staff_admin_1', { email: 'staff-admin@example.com', email_verified: false })
+      .firestore();
+    const staffAdminDb = testEnv.authenticatedContext('staff_admin_1', STAFF_ADMIN_CTX).firestore();
+
+    const publishUpdate = {
+      status: 'published',
+      activeBuildId: 'bld_rbac_1',
+      launchUrl: 'https://games.workers.dev/g/rbac-game/bld_rbac_1/index.html',
+      buildSizeBytes: 256,
+      buildFileCount: 2,
+      publishedAt: serverTimestamp(),
+      publishOperationId: 'idem_rbac_pub_1',
+      publishFencingToken: 1,
+      updatedAt: serverTimestamp(),
+    };
+
+    for (const deniedDb of [anonDb, playerDb, modDb, editorDb, unverifiedAdminDb]) {
+      await assertFails(getDoc(doc(deniedDb, 'games', 'rbac-game')));
+      await assertFails(
+        setDoc(doc(deniedDb, 'games', 'rbac-created'), validGamePayload({ id: 'rbac-created', slug: 'rbac-created' })),
+      );
+      await assertFails(
+        updateDoc(doc(deniedDb, 'games', 'rbac-game'), {
+          title: 'Unauthorized Edit',
+          updatedAt: serverTimestamp(),
+        }),
+      );
+      await assertFails(updateDoc(doc(deniedDb, 'games', 'rbac-game'), publishUpdate));
+      await assertFails(deleteDoc(doc(deniedDb, 'games', 'rbac-game')));
+    }
+
+    // Verified staff admin can read unpublished, publish, edit metadata, and unpublish.
+    await assertSucceeds(getDoc(doc(staffAdminDb, 'games', 'rbac-game')));
+    await assertSucceeds(updateDoc(doc(staffAdminDb, 'games', 'rbac-game'), publishUpdate));
+    await assertSucceeds(
+      updateDoc(doc(staffAdminDb, 'games', 'rbac-game'), {
+        title: 'Admin Metadata Update',
+        updatedAt: serverTimestamp(),
+      }),
+    );
+    await assertSucceeds(
+      updateDoc(doc(staffAdminDb, 'games', 'rbac-game'), {
+        status: 'unpublished',
+        activeBuildId: null,
+        launchUrl: null,
+        buildSizeBytes: null,
+        buildFileCount: null,
+        publishedAt: null,
+        publishOperationId: 'idem_rbac_unpub_2',
+        publishFencingToken: 2,
+        updatedAt: serverTimestamp(),
+      }),
+    );
+  });
+
+  it('4B/4E: rejects private storage keys, secret fields, and alternate/shadow publication field names on create/update and keeps public reads clean', async () => {
+    const ownerDb = testEnv.authenticatedContext('owner_1', OWNER_CTX).firestore();
+    const anonDb = testEnv.unauthenticatedContext().firestore();
+    await seedBaseGame('exposure-target');
+
+    const forbiddenFields: Array<Record<string, unknown>> = [
+      { storagePrefix: 'games/exposure/bld_1/' },
+      { entryPoint: 'index.html' },
+      { r2ObjectKey: 'games/exposure/bld_1/index.html' },
+      { objectKey: 'private/key' },
+      { uploadSessionSecret: 'secret-value' },
+      { previewTokenSecret: 'preview-secret' },
+      { activeBuildSizeBytes: 1234 },
+      { publicationFenceToken: 1 },
+    ];
+
+    for (let i = 0; i < forbiddenFields.length; i++) {
+      const extra = forbiddenFields[i]!;
+      const gameId = `forbidden-create-${i}`;
+      await assertFails(
+        setDoc(doc(ownerDb, 'games', gameId), validGamePayload({ id: gameId, slug: gameId, ...extra })),
+      );
+      await assertFails(
+        updateDoc(doc(ownerDb, 'games', 'exposure-target'), {
+          ...extra,
+          updatedAt: serverTimestamp(),
+        }),
+      );
+    }
+
+    // Malformed create states rejected.
+    await assertFails(
+      setDoc(
+        doc(ownerDb, 'games', 'bad-create-unpub-http'),
+        validGamePayload({
+          id: 'bad-create-unpub-http',
+          slug: 'bad-create-unpub-http',
+          status: 'unpublished',
+          launchUrl: 'http://insecure.example/index.html',
+        }),
+      ),
+    );
+    await assertFails(
+      setDoc(
+        doc(ownerDb, 'games', 'bad-create-pub-bld'),
+        validGamePayload({
+          id: 'bad-create-pub-bld',
+          slug: 'bad-create-pub-bld',
+          status: 'published',
+          activeBuildId: 'bld_1',
+        }),
+      ),
+    );
+
+    // Valid published game read publicly contains none of the private/secret keys.
+    await assertSucceeds(
+      updateDoc(doc(ownerDb, 'games', 'exposure-target'), {
+        status: 'published',
+        activeBuildId: 'bld_exp_1',
+        launchUrl: 'https://games.workers.dev/g/exposure-target/bld_exp_1/index.html',
+        buildSizeBytes: 2048,
+        buildFileCount: 5,
+        publishedAt: serverTimestamp(),
+        publishOperationId: 'idem_exp_pub_1',
+        publishFencingToken: 1,
+        updatedAt: serverTimestamp(),
+      }),
+    );
+    const snap = await assertSucceeds(getDoc(doc(anonDb, 'games', 'exposure-target')));
+    const data = snap.data() ?? {};
+    for (const key of [
+      'storagePrefix',
+      'entryPoint',
+      'r2ObjectKey',
+      'objectKey',
+      'uploadSessionSecret',
+      'previewTokenSecret',
+      'activeBuildSizeBytes',
+      'publicationFenceToken',
+    ]) {
+      if (key in data) {
+        throw new Error(`Unexpected private/shadow field exposed in public game doc: ${key}`);
+      }
+    }
+  });
+
+  it('4C: enforces exact +10 fencing step boundary and rejects non-publish/non-unpublish status on publication commits', async () => {
+    const ownerDb = testEnv.authenticatedContext('owner_1', OWNER_CTX).firestore();
+    await seedBaseGame('boundary-game');
+
+    await assertSucceeds(
+      updateDoc(doc(ownerDb, 'games', 'boundary-game'), {
+        status: 'published',
+        activeBuildId: 'bld_b_1',
+        launchUrl: 'https://games.workers.dev/g/boundary-game/bld_b_1/index.html',
+        buildSizeBytes: 100,
+        buildFileCount: 1,
+        publishedAt: serverTimestamp(),
+        publishOperationId: 'idem_bnd_001',
+        publishFencingToken: 1,
+        updatedAt: serverTimestamp(),
+      }),
+    );
+
+    // Exact max +10 jump (1 -> 11) succeeds (preserves D1 abort-skip semantics).
+    await assertSucceeds(
+      updateDoc(doc(ownerDb, 'games', 'boundary-game'), {
+        status: 'published',
+        activeBuildId: 'bld_b_2',
+        launchUrl: 'https://games.workers.dev/g/boundary-game/bld_b_2/index.html',
+        buildSizeBytes: 120,
+        buildFileCount: 2,
+        publishedAt: serverTimestamp(),
+        publishOperationId: 'idem_bnd_011',
+        publishFencingToken: 11,
+        updatedAt: serverTimestamp(),
+      }),
+    );
+
+    // +11 jump (11 -> 22) rejected.
+    await assertFails(
+      updateDoc(doc(ownerDb, 'games', 'boundary-game'), {
+        status: 'published',
+        activeBuildId: 'bld_b_3',
+        launchUrl: 'https://games.workers.dev/g/boundary-game/bld_b_3/index.html',
+        buildSizeBytes: 130,
+        buildFileCount: 2,
+        publishedAt: serverTimestamp(),
+        publishOperationId: 'idem_bnd_022',
+        publishFencingToken: 22,
+        updatedAt: serverTimestamp(),
+      }),
+    );
+
+    // Mixed/invalid status inside a publication commit rejected.
+    for (const badStatus of ['draft', 'awaiting_url', 'archived']) {
+      await assertFails(
+        updateDoc(doc(ownerDb, 'games', 'boundary-game'), {
+          status: badStatus,
+          activeBuildId: 'bld_b_2',
+          launchUrl: 'https://games.workers.dev/g/boundary-game/bld_b_2/index.html',
+          buildSizeBytes: 120,
+          buildFileCount: 2,
+          publishedAt: serverTimestamp(),
+          publishOperationId: `idem_bad_${badStatus}`,
+          publishFencingToken: 12,
+          updatedAt: serverTimestamp(),
+        }),
+      );
+    }
+  });
+
+  it('4D: rejects published builds missing HTTPS launchUrl, missing build metrics, or using future publishedAt', async () => {
+    const ownerDb = testEnv.authenticatedContext('owner_1', OWNER_CTX).firestore();
+    await seedBaseGame('coh-ext-game');
+
+    const basePublish = {
+      status: 'published',
+      activeBuildId: 'bld_c_1',
+      launchUrl: 'https://games.workers.dev/g/coh-ext-game/bld_c_1/index.html',
+      buildSizeBytes: 500,
+      buildFileCount: 3,
+      publishedAt: serverTimestamp(),
+      publishOperationId: 'idem_coh_ext_1',
+      publishFencingToken: 1,
+      updatedAt: serverTimestamp(),
+    };
+
+    const invalidPayloads: Array<Record<string, unknown>> = [
+      { launchUrl: null },
+      { launchUrl: 'http://games.workers.dev/g/coh-ext-game/bld_c_1/index.html' },
+      { buildSizeBytes: null },
+      { buildFileCount: null },
+      { publishedAt: new Date(Date.now() + 86_400_000) },
+      { publishedAt: null },
+    ];
+
+    for (const override of invalidPayloads) {
+      await assertFails(updateDoc(doc(ownerDb, 'games', 'coh-ext-game'), { ...basePublish, ...override }));
+    }
+  });
+
+  it('4F: keeps legacy unfenced published games publicly readable and enforces HTTPS on manual launchUrl updates', async () => {
+    const anonDb = testEnv.unauthenticatedContext().firestore();
+    const ownerDb = testEnv.authenticatedContext('owner_1', OWNER_CTX).firestore();
+    await seedBaseGame('legacy-ext', {
+      status: 'published',
+      launchUrl: 'https://example.com/legacy-game',
+    });
+
+    await assertSucceeds(getDoc(doc(anonDb, 'games', 'legacy-ext')));
+    await assertFails(
+      updateDoc(doc(ownerDb, 'games', 'legacy-ext'), {
+        launchUrl: 'http://insecure.example/legacy-game',
+        updatedAt: serverTimestamp(),
+      }),
+    );
+    await assertSucceeds(
+      updateDoc(doc(ownerDb, 'games', 'legacy-ext'), {
+        title: 'Legacy External Updated',
+        launchUrl: 'https://example.com/legacy-game-v2',
+        updatedAt: serverTimestamp(),
+      }),
+    );
+  });
+});
+
