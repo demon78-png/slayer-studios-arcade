@@ -283,8 +283,9 @@ service cloud.firestore {
           )
           // Branch B: Atomic publication commit (publish / unpublish only).
           // Cannot mix ordinary catalog metadata edits into publication transitions.
-          // Validates exact key allowlist and all publication/URL fields without
-          // re-evaluating unchanged catalog fields (e.g. 6-element screenshot arrays).
+          // Validates exact key allowlist, all publication/URL fields, and lightweight
+          // unchanged core invariants (createdAt, slug, coverUrl) without re-evaluating
+          // heavier unchanged catalog fields (e.g. 6-element screenshot arrays).
           || (
             affected.hasOnly([
               'status', 'activeBuildId', 'launchUrl', 'buildSizeBytes',
@@ -292,6 +293,9 @@ service cloud.firestore {
               'publishFencingToken', 'updatedAt'
             ])
             && hasGameKeys(next)
+            && next.createdAt is timestamp
+            && isValidSlug(next.slug)
+            && (next.get('coverUrl', null) == null || isValidHttpsUrl(next.coverUrl))
             && isValidGamePubFields(next)
             && isValidPublicationCommit(prev, next)
           )

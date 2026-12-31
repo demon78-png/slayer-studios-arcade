@@ -1519,5 +1519,82 @@ describe('Slayer Arcade Firestore Rules — M12 Phase 2B.2 Extended Security Ver
       }),
     );
   });
+
+  it('4H: blocks publishing malformed legacy games (invalid slug, HTTP coverUrl, non-timestamp createdAt) while allowing valid and 6-screenshot publish/unpublish', async () => {
+    await seedStaffRoles();
+    const staffAdminDb = testEnv.authenticatedContext('staff_admin_1', STAFF_ADMIN_CTX).firestore();
+
+    await seedBaseGame('valid-branch-b', {
+      status: 'unpublished',
+      launchUrl: null,
+    });
+    await seedBaseGame('malformed-slug', {
+      status: 'unpublished',
+      launchUrl: null,
+      slug: 'BAD SLUG!',
+    });
+    await seedBaseGame('malformed-cover', {
+      status: 'unpublished',
+      launchUrl: null,
+      coverUrl: 'http://insecure.example/cover.webp',
+    });
+    await seedBaseGame('malformed-created', {
+      status: 'unpublished',
+      launchUrl: null,
+      createdAt: '2026-01-01T00:00:00Z',
+    });
+    await seedBaseGame('valid-six-shot-b', {
+      status: 'unpublished',
+      launchUrl: null,
+      screenshots: sixValidScreenshotUrls(),
+      screenshotPublicIds: sixValidScreenshotPublicIds(),
+    });
+
+    const buildPublishPayload = (gameId: string, suffix: string) => ({
+      status: 'published',
+      activeBuildId: `bld_h_${suffix}`,
+      launchUrl: `https://games.workers.dev/g/${gameId}/bld_h_${suffix}/index.html`,
+      buildSizeBytes: 512,
+      buildFileCount: 2,
+      publishedAt: serverTimestamp(),
+      publishOperationId: `idem_h_${suffix}_001`,
+      publishFencingToken: 1,
+      updatedAt: serverTimestamp(),
+    });
+
+    // Valid game can still be published via Branch B.
+    await assertSucceeds(
+      updateDoc(doc(staffAdminDb, 'games', 'valid-branch-b'), buildPublishPayload('valid-branch-b', 'ok')),
+    );
+
+    // Malformed legacy documents seeded outside rules cannot be promoted to published.
+    await assertFails(
+      updateDoc(doc(staffAdminDb, 'games', 'malformed-slug'), buildPublishPayload('malformed-slug', 'slug')),
+    );
+    await assertFails(
+      updateDoc(doc(staffAdminDb, 'games', 'malformed-cover'), buildPublishPayload('malformed-cover', 'cover')),
+    );
+    await assertFails(
+      updateDoc(doc(staffAdminDb, 'games', 'malformed-created'), buildPublishPayload('malformed-created', 'created')),
+    );
+
+    // Valid 6-screenshot game can still be published and unpublished via Branch B.
+    await assertSucceeds(
+      updateDoc(doc(staffAdminDb, 'games', 'valid-six-shot-b'), buildPublishPayload('valid-six-shot-b', 'six')),
+    );
+    await assertSucceeds(
+      updateDoc(doc(staffAdminDb, 'games', 'valid-six-shot-b'), {
+        status: 'unpublished',
+        activeBuildId: null,
+        launchUrl: null,
+        buildSizeBytes: null,
+        buildFileCount: null,
+        publishedAt: null,
+        publishOperationId: 'idem_h_six_unpub_002',
+        publishFencingToken: 2,
+        updatedAt: serverTimestamp(),
+      }),
+    );
+  });
 });
 

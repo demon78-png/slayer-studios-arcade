@@ -326,8 +326,10 @@ export default {
     db = await mf.getD1Database('GAMES_DB', 'games-rt-enabled');
     bucket = await mf.getR2Bucket('GAMES_BUCKET', 'games-rt-enabled');
     const migrationStatements = splitSqlStatements(migrationSql);
-    if (migrationStatements.length === 0) {
-      throw new Error('Parsed 0 SQL statements from games-worker/migrations/0001_initial.sql');
+    if (migrationStatements.length !== 10) {
+      throw new Error(
+        `Expected exactly 10 SQL statements from games-worker/migrations/0001_initial.sql, got ${migrationStatements.length}`,
+      );
     }
     await db.batch(migrationStatements.map((stmt) => db.prepare(stmt)));
   }, 30_000);
@@ -859,7 +861,7 @@ export default {
         db
           .prepare("INSERT INTO game_publish_state (game_id, last_fencing_token, status, updated_at) VALUES ('chk-bad', 0, 'invalid', '2026-01-01T00:00:00Z')")
           .run(),
-      ).rejects.toThrow();
+      ).rejects.toThrow(/CHECK constraint failed/i);
 
       // FOREIGN KEY constraint rejects orphan game_publish_locks row
       await expect(
@@ -868,7 +870,7 @@ export default {
             "INSERT INTO game_publish_locks (game_id, fencing_token, idempotency_key, operation_type, locked_by, lock_acquired_at, lock_expires_at) VALUES ('missing-game', 1, 'idem-fk-fail', 'publish', 'u1', '2026-01-01T00:00:00Z', '2026-01-01T00:05:00Z')",
           )
           .run(),
-      ).rejects.toThrow();
+      ).rejects.toThrow(/FOREIGN KEY constraint failed/i);
 
       // UNIQUE constraint rejects duplicate idempotency_key across games
       const nowIso = '2026-01-01T00:00:00Z';
@@ -891,7 +893,7 @@ export default {
             "INSERT INTO game_publish_locks (game_id, fencing_token, idempotency_key, operation_type, locked_by, lock_acquired_at, lock_expires_at) VALUES ('uniq-b', 1, 'idem-dup-check', 'publish', 'u1', ?, ?)",
           )
           .bind(nowIso, nowIso),
-      ).rejects.toThrow();
+      ).rejects.toThrow(/UNIQUE constraint failed/i);
 
       // Clean up test rows
       await db.batch([
